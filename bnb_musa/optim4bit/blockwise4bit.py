@@ -125,6 +125,8 @@ class _Blockwise4bit(torch.optim.Optimizer):
                 st = self._init_state(p)
                 st["step"] += 1
                 if lib is None:
+                    if self._musa_try(group, p, g, st):
+                        continue
                     self._torch_step(group, p, g, st)
                 else:
                     self._native_step(lib, group, p, g, st)
@@ -148,6 +150,21 @@ class _Blockwise4bit(torch.optim.Optimizer):
             ctypes.cast(st["absmax1"].data_ptr(), _FP), a2,
             float(group["weight_decay"]), 1.0, 0, n, 0,
         )
+
+    def _musa_try(self, group, p, g, st):
+        """v0.3.0: native MUSA 4-bit blockwise update (returns False → _torch_step)."""
+        from .. import native as _mn
+
+        if not _mn.available() or not p.is_musa or p.dtype != torch.float32:
+            return False
+        n = p.numel()
+        if n == 0 or (n & 255) != 0:
+            return False
+        b1, b2, b3, alpha, eps = self._kernel_params(group)
+        return bool(_mn.optimizer_update_4bit_blockwise_native(
+            self.OPT_ID, g, p, st.get("state1"), st.get("state2"), st.get("absmax1"),
+            st.get("absmax2"), n, float(b1), float(b2), float(b3), float(alpha), float(eps),
+            int(st["step"]), float(group["lr"]), float(group.get("weight_decay", 0.0))))
 
     # ---- pure torch fallback ---------------------------------------------
     def _torch_step(self, group, p, g, st):

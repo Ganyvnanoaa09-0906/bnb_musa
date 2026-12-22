@@ -1,0 +1,49 @@
+mode0: 0  mode1: 1
+
+=== accuracy: native vs pure-torch ===
+  q4_nf4_64_packed             uint8  exact_equal=True  ndiff=0
+  q4_nf4_64_absmax             max_abs_diff=0.000e+00  rel_err=0.000e+00
+  q4_nf4_64_dq                 max_abs_diff=0.000e+00  rel_err=0.000e+00
+  q4_odd_packed                uint8  exact_equal=True  ndiff=0
+  q4_odd_absmax                max_abs_diff=0.000e+00  rel_err=0.000e+00
+  q4_odd_dq                    max_abs_diff=0.000e+00  rel_err=0.000e+00
+  q4_odd_fp4_packed            uint8  exact_equal=False  ndiff=9
+  q4_odd_fp4_absmax            max_abs_diff=0.000e+00  rel_err=0.000e+00
+  q4_nf4_128_packed            uint8  exact_equal=True  ndiff=0
+  q4_nf4_128_absmax            max_abs_diff=0.000e+00  rel_err=0.000e+00
+  q4_nf4_128_dq                max_abs_diff=0.000e+00  rel_err=0.000e+00
+  q4_fp4_64_packed             uint8  exact_equal=False  ndiff=5776
+  q4_fp4_64_absmax             max_abs_diff=0.000e+00  rel_err=0.000e+00
+  q4_fp4_64_dq                 max_abs_diff=0.000e+00  rel_err=0.000e+00
+  q4_fp4_128_packed            uint8  exact_equal=False  ndiff=6305
+  q4_fp4_128_absmax            max_abs_diff=0.000e+00  rel_err=0.000e+00
+  q4_fp4_128_dq                max_abs_diff=0.000e+00  rel_err=0.000e+00
+  gemm4_bf16_nf4               max_abs_diff=5.000e-01  rel_err=2.355e-03
+  gemm4_f32_nf4                max_abs_diff=0.000e+00  rel_err=0.000e+00
+  gemm4_f16_nf4                max_abs_diff=6.250e-02  rel_err=2.936e-04
+  lin4_out                     max_abs_diff=7.812e-03  rel_err=3.326e-03
+  lin4_grad                    max_abs_diff=3.815e-06  rel_err=3.438e-03
+  q3_packed                    uint8  exact_equal=True  ndiff=0
+  q3_absmax                    max_abs_diff=0.000e+00  rel_err=0.000e+00
+  q3_dq                        max_abs_diff=4.768e-07  rel_err=6.489e-08
+  q3_gemm                      max_abs_diff=4.578e-05  rel_err=2.084e-07
+  q3_gemm_t                    max_abs_diff=5.341e-05  rel_err=2.080e-07
+  q3_gemm_bf16                 max_abs_diff=5.341e-05  rel_err=2.103e-07
+  q3lin_out                    max_abs_diff=2.384e-07  rel_err=9.739e-08
+  q3lin_grad_x                 max_abs_diff=6.403e-10  rel_err=1.298e-07
+  q3lin_grad_A                 max_abs_diff=1.863e-09  rel_err=1.220e-07
+  q3lin_grad_B                 max_abs_diff=2.328e-09  rel_err=1.128e-07
+  gemm4_big                    max_abs_diff=1.000e+00  rel_err=2.359e-03
+
+=== timing: pure-torch vs native (ms) ===
+  op                                         torch_ms  native_ms  speedup
+  q4_quant_1024x1024_bf16_nf4_ms                0.519      0.377    1.38x
+  q4_dequant_1024x1024_f32_ms                   0.183      0.050    3.66x
+  gemm4_bf16_64x1024x1024_ms                    0.243      0.220    1.10x
+  gemm4_bf16_128x2048x2048_ms                   0.730      0.839    0.87x
+  linear4bit_fwd_b2_1024x1024_ms                0.318      0.253    1.26x
+  q3_dequant_1024x1024_ms                       0.557      0.050   11.23x
+  q3_dequant_2048x2048_ms                       1.658      0.118   14.11x
+  q3_gemm_64x1024x1024_ms                       0.791      0.229    3.45x
+  q3_gemm_128x2048x2048_ms                      2.050      0.886    2.31x
+  q3_gemm_t_64x1024x1024_ms                     0.772      0.251    3.07x

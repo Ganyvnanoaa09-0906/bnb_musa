@@ -194,6 +194,38 @@ def _fallback_step(opt: "AdamW4bit", group: dict, p: torch.Tensor) -> None:
         p.copy_(pn.reshape(-1)[:n].reshape(p.shape).to(p.dtype))
 
 
+def _musa_try(opt, group, p) -> bool:
+    """v0.3.0: native MUSA AdamW4bit step (pure-torch _fallback_step otherwise)."""
+    from .. import native as _mn
+
+    if not _mn.available() or not p.is_musa or p.dtype != torch.float32:
+        return False
+    n = p.numel()
+    if n == 0 or (n & 255) != 0:
+        return False
+    g = p.grad
+    if g is None or not g.is_contiguous():
+        return False
+    st = opt.state[p]
+    blocks = n >> 8
+    half = n >> 1
+    if "state1" not in st:
+        st["state1"] = torch.zeros(half, dtype=torch.uint8, device=p.device)
+        st["state2"] = torch.zeros(half, dtype=torch.uint8, device=p.device)
+        st["absmax1"] = torch.zeros(blocks, dtype=torch.float32, device=p.device)
+        st["absmax2"] = torch.zeros(blocks, dtype=torch.float32, device=p.device)
+        st["step"] = 0
+    st["step"] += 1
+    b1, b2 = group["betas"]
+    ok = _mn.optimizer_update_4bit_blockwise_native(
+        0, g, p, st["state1"], st["state2"], st["absmax1"], st["absmax2"],
+        n, float(b1), float(b2), 0.0, 0.0, float(group["eps"]), st["step"],
+        float(group["lr"]), float(group["weight_decay"]))
+    if not ok:
+        st["step"] -= 1
+    return bool(ok)
+
+
 class AdamW4bit(torch.optim.Optimizer):
     """CPU 4-bit blockwise AdamW; drop-in for ``torch.optim.AdamW`` on fp32 params.
 
@@ -227,6 +259,8 @@ class AdamW4bit(torch.optim.Optimizer):
                 if not g.is_contiguous():
                     g = g.contiguous()
                 if lib is None:
+                    if _musa_try(self, group, p):
+                        continue
                     _fallback_step(self, group, p)
                     continue
                 n = p.numel()

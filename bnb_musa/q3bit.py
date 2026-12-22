@@ -130,8 +130,15 @@ def _native():
 
 
 def native_available() -> bool:
-    """True when the loaded native library exports the 2/3-bit kernels."""
-    return _native() is not None
+    """True when a native kernel backend is usable: MUSA kernels (v0.3.0) or the CPU CDLL."""
+    if _native() is not None:
+        return True
+    try:
+        from . import native as _musa_native
+
+        return _musa_native.available()
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _set_force_torch(flag: bool) -> None:
@@ -272,7 +279,18 @@ def dequantize_3bit(packed: torch.Tensor, absmax: torch.Tensor, shape,
     packed = packed.contiguous()
     absmax = absmax.contiguous()
     nblocks = int(absmax.numel())
-    if native_available() and packed.is_contiguous() and absmax.dtype in (torch.float32,):
+    # v0.3.0: native MUSA kernel (pure-torch fallback below)
+    if packed.is_musa and packed.dtype == torch.uint8 and absmax.dtype == torch.float32:
+        try:
+            from . import native as _musa_native
+
+            if _musa_native.available():
+                out_n = _musa_native.dequantize_3bit_native(packed, absmax, n, int(block), torch.float32)
+                if out_n is not None:
+                    return out_n.reshape(shape).to(dtype or torch.float32)
+        except Exception:  # noqa: BLE001
+            pass
+    if _native() is not None and packed.is_contiguous() and absmax.dtype in (torch.float32,):
         lib = _native()
         # the kernel writes nblocks*block floats (the last block is padded)
         out = torch.empty(nblocks * int(block), dtype=torch.float32)
@@ -292,8 +310,8 @@ def dequantize_2bit(packed: torch.Tensor, absmax: torch.Tensor, shape,
     packed = packed.contiguous()
     absmax = absmax.contiguous()
     nblocks = int(absmax.numel())
-    if native_available():
-        lib = _native()
+    lib = _native()
+    if lib is not None:
         out = torch.empty(nblocks * int(block), dtype=torch.float32)
         rc = lib.cbdequantize_2bit_cpu(packed.data_ptr(), absmax.data_ptr(),
                                        out.data_ptr(), nblocks, int(block))
@@ -345,7 +363,18 @@ def gemm_3bit(x: torch.Tensor, packed: torch.Tensor, absmax: torch.Tensor,
     to ``x @ dequantize_3bit(...).T`` in torch.
     """
     N, K, packed = _check_gemm_args(x, packed, absmax, block)
-    if native_available():
+    # v0.3.0: native MUSA fused GEMM (never materialises the fp32 weight)
+    if x.is_musa and x.dim() == 2:
+        try:
+            from . import native as _musa_native
+
+            if _musa_native.available() and absmax.dtype == torch.float32 and packed.dtype == torch.uint8:
+                out_n = _musa_native.gemm_3bit_native(x, packed, absmax, int(block), N, K)
+                if out_n is not None:
+                    return out_n
+        except Exception:  # noqa: BLE001
+            pass
+    if _native() is not None:
         x = x.contiguous().float()
         packed = packed.contiguous()
         absmax = absmax.contiguous()
@@ -384,7 +413,18 @@ def gemm_3bit_transposed(dy: torch.Tensor, packed: torch.Tensor, absmax: torch.T
                          block: int = 64, threads: int = 0, ntile: int = 64) -> torch.Tensor:
     """``dy @ dequant(packed)`` (i.e. the transposed GEMM used by the backward pass)."""
     M, N, K, packed = _check_gemm_t_args(dy, packed, absmax, block)
-    if native_available():
+    # v0.3.0: native MUSA fused transposed GEMM
+    if dy.is_musa:
+        try:
+            from . import native as _musa_native
+
+            if _musa_native.available() and absmax.dtype == torch.float32 and packed.dtype == torch.uint8:
+                out_n = _musa_native.gemm_3bit_transposed_native(dy, packed, absmax, int(block), N, K)
+                if out_n is not None:
+                    return out_n
+        except Exception:  # noqa: BLE001
+            pass
+    if _native() is not None:
         dy = dy.contiguous().float()
         packed = packed.contiguous()
         absmax = absmax.contiguous()

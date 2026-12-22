@@ -217,6 +217,15 @@ def _register_musa(qualname, fn):
 
 def register_musa_kernels(verbose=False):
     captured = _capture_default_ops()
+    # v0.3.0: if the native MUSA library (csrc_musa/libbitsandbytes_musa.so) is available,
+    # replace the hot 4-bit ops with native-first wrappers (fallback = captured torch impl).
+    try:
+        from . import native as _native
+
+        if _native.available():
+            _native.wrap_captured(captured)
+    except Exception:  # noqa: BLE001 - native is strictly optional
+        pass
     registered, failed = [], []
     for qualname, fn in captured.items():
         try:

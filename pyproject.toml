@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bnb_musa"
-version = "0.2.0"
-description = "bitsandbytes 0.50.2 on Moore Threads MUSA (MTT S4000): pure-PyTorch kernels for 4-bit/8-bit linear, 8-bit optimizers, QLoRA/PEFT, plus 2/3-bit quantisation and 4-bit blockwise optimizers"
+version = "0.3.0"
+description = "bitsandbytes 0.50.2 on Moore Threads MUSA (MTT S4000): pure-PyTorch kernels and native MUSA (mcc) kernels for 4-bit/8-bit linear, 8-bit optimizers, QLoRA/PEFT, 2/3-bit quantisation and 4-bit blockwise optimizers"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
@@ -25,3 +25,6 @@ test = ["peft>=0.21", "transformers>=5.0"]
 
 [tool.setuptools.packages.find]
 include = ["bnb_musa*"]
+
+[tool.setuptools.package-data]
+bnb_musa = ["*.so"]

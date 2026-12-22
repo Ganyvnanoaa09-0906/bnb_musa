@@ -1,6 +1,6 @@
 # bnb_musa — bitsandbytes + quantization & 4-bit optimizers on Moore Threads MUSA
 
-> 状态：**v0.2.0 可用**（2026-12-22，MTT S4000 实测通过）
+> 状态：**v0.3.0 可用**（2026-12-22，MTT S4000 实测通过）— 在原 v0.1（4bit/8bit/QLoRA）+ v0.2（q3bit + 4bit 优化器）之上新增 **原生 MUSA 内核**（`csrc_musa/` → `libbitsandbytes_musa.so`，mcc 编译）
 > 环境：torch 2.11.0.post1 + torch_musa 2.11.0.post1（MUSA 5.2.0）+ torchada 0.1.122 + bitsandbytes 0.50.2 + Python 3.10
 
 ## 一句话
@@ -9,6 +9,45 @@
 **4bit（nf4/fp4 + double quant）`Linear4bit`、`Linear8bitLt`、8bit 优化器、HF `BitsAndBytesConfig`、PEFT QLoRA**；
 从 v0.2.0 起还多了 **2/3-bit 量化（q3bit：pack/quantize/dequantize/gemm + `QuantLinear3bit` 冻结 base + LoRA）**
 和 **4-bit blockwise 优化器家族（`optim4bit`：AdamW4bit / Lion4bit / SGD4bit / RMSprop4bit / Adagrad4bit / AdEMAMix4bit / Muon4bit）**。
+
+## v0.3.0 新增：原生 MUSA 内核（csrc_musa → libbitsandbytes_musa.so）
+
+用摩尔线程 **mcc** 编译的原生内核（源码全部开源在 `csrc_musa/bnb_musa_kernels.mu`，7 个 C ABI 导出）：
+
+- 4bit：`quantize_4bit` / `dequantize_4bit` / **fused `gemm_4bit`**（`C = A @ dequant(B)^T`，不落盘 fp32 权重）
+- q3bit：`dequantize_3bit` / **fused `gemm_3bit`** / **fused `gemm_3bit_transposed`**
+- 4bit 优化器：`optimizer_update_4bit_blockwise`（AdamW4bit / Lion4bit / SGD4bit / RMSprop4bit / Adagrad4bit / AdEMAMix4bit）
+- `bnb_musa_abi_version` → `"bnb_musa-native-0.3.0"`
+
+**原生优先、自动回退**：`import bnb_musa` 时自动加载包内 `libbitsandbytes_musa.so`；库缺失/加载失败/形状或 dtype 不支持时
+透明回退 v0.1/v0.2 的纯 torch 路径（结果一致）。开关：`BNB_MUSA_NATIVE=0` 强制纯 torch（默认 1）；`BNB_MUSA_NATIVE_LIB=<path>` 指定库路径。
+
+```bash
+cd csrc_musa && bash build.sh        # 需要 /usr/local/musa/bin/mcc；产物写到 ../bnb_musa/libbitsandbytes_musa.so
+python -c "import bnb_musa; from bnb_musa import native; print(native.status())"
+```
+
+**实测（MTT S4000，56 SM；同脚本同种子 `BNB_MUSA_NATIVE=0` vs `=1`，`results/bnb_musa_v030_native_compare.txt`）**
+
+| op | 纯 torch ms | native ms | 加速 |
+|---|---|---|---|
+| `quantize_4bit` 1024×1024 bf16 nf4 | 0.519 | 0.377 | **1.38×** |
+| `dequantize_4bit` 1024×1024 → f32 | 0.183 | 0.050 | **3.66×** |
+| `gemm_4bit` bf16 64×1024×1024 | 0.243 | 0.220 | **1.10×** |
+| `gemm_4bit` bf16 128×2048×2048 | 0.730 | 0.839 | 0.87×（略慢，见限制） |
+| `Linear4bit` forward b2×1024×1024 bf16 | 0.318 | 0.253 | **1.26×** |
+| q3 `dequantize_3bit` 1024×1024 / 2048×2048 f32 | 0.557 / 1.658 | 0.050 / 0.118 | **11.2× / 14.1×** |
+| q3 `gemm_3bit` 64×1024×1024 / 128×2048×2048 f32 | 0.791 / 2.050 | 0.229 / 0.886 | **3.45× / 2.31×** |
+| q3 `gemm_3bit_transposed` 64×1024×1024 | 0.772 | 0.251 | **3.07×** |
+| 4bit 优化器 step（n=262144）：AdamW4bit / Lion4bit / AdEMAMix4bit | 1.208 / 0.767 / 1.886 | 0.155 / 0.062 / 0.167 | **7.8× / 12.4× / 11.3×** |
+
+精度：nf4 packed 逐字节一致；fp4 dequant 差 0（packed 只差在 ±0 等价码）；gemm4 f32 完全一致、bf16 rel 2.36e-3（bf16 舍入）；
+q3bit rel ~1e-7；4bit 优化器 rel_diff 与纯 torch 路径相同（AdamW4bit 0.0006 / Lion 0.0001 / …，state_bytes 相同 1056 / 528 / 1584）。
+
+**限制**：原生在 dequant / q3bit / optimizer / 小 M GEMM 上赢，但大 M 的 nf4 GEMM 略慢于纯 torch 的"快速反量化 + MUSA 调优 bf16 GEMM"
+（128×2048×2048：0.839 vs 0.730 ms）——可 `BNB_MUSA_NATIVE=0`；原生只支持 uint8 packed + f32/bf16/f16 + 2 的幂 blocksize
+（3bit block 为 2 的幂 ≥8；4bit optimizer 要求 n%256==0），否则回退 torch；8bit blockwise 的 dequantize/optimizer 内核与 Muon4bit
+仍为纯 torch；`.so` 为 MTT S4000/MUSA 5.2.0 预编译（换卡 `csrc_musa/build.sh` 重编；加载失败自动回退）。详见 `docs/dev20_bnb_musa_v0.3.0.md`。
 
 ## 安装
 
@@ -142,10 +181,15 @@ opt.state_bytes()      # 实际优化器状态字节数（如 AdamW4bit ≈ 1.03
 ## 文件
 
 ```
+csrc_musa/
+  bnb_musa_kernels.mu    v0.3.0 原生 MUSA 内核源码（~31 KB，7 个 C ABI 导出）
+  build.sh               mcc 构建脚本
 bnb_musa/
-  __init__.py            import 时 apply()；挂 q3bit / optim4bit；__version__="0.2.0"
-  kernels.py             v0.1.0 musa 核注册（19 个）
-  q3bit.py               v0.2.0 2/3-bit 量化 + GEMM + QuantLinear3bit/LoRA
+  __init__.py            import 时 apply()；挂 q3bit / optim4bit / native；__version__="0.3.0"
+  kernels.py             v0.1.0 musa 核注册（19 个）；v0.3.0 调 native.wrap_captured()
+  native.py              v0.3.0 ctypes 桥 + 原生优先 wrapper（BNB_MUSA_NATIVE 开关）
+  libbitsandbytes_musa.so  v0.3.0 预编译原生库（796,768 B）
+  q3bit.py               v0.2.0 2/3-bit 量化 + GEMM + QuantLinear3bit/LoRA（v0.3 原生分派）
   optim4bit/
     __init__.py          导出 AdamW4bit, Lion4bit, SGD4bit, RMSprop4bit, Adagrad4bit, AdEMAMix4bit, Muon4bit
     adamw4bit.py         AdamW4bit + _qmap_dev/_pack4/_unpack4 等（device-aware）
@@ -155,10 +199,14 @@ pyproject.toml
 docs/
   dev18_bnb_musa.md / _EN.md                 v0.1.0 说明
   dev19_bnb_musa_v0.2.0.md / _EN.md          v0.2.0 说明（q3bit + optim4bit）
+  dev20_bnb_musa_v0.3.0.md / _EN.md          v0.3.0 说明（原生 MUSA 内核）
 tests/
   test_bnb_musa_{2..6}.py                     v0.1.0 测试脚本
   test_q3bit_musa.py, test_optim4bit_musa.py  v0.2.0 测试脚本
+  bench_native_musa.py, compare_native_results.py, test_optim4bit_native.py   v0.3.0 原生对拍/bench
 results/
   bnb_musa_test{2..6}.out                     v0.1.0 原始输出
   bnb_musa_v020_q3bit_test.out, bnb_musa_v020_optim4bit_test.out   v0.2.0 原始输出
+  bnb_musa_v030_native_compare.txt, bnb_musa_v030_optim_{torch,native}.log, bnb_musa_v030_bench_native.log  v0.3.0 原始输出
+docs/dev20_bnb_musa_v0.3.0.md / _EN.md   v0.3.0 原生内核说明（原理/实测/限制）
 ```

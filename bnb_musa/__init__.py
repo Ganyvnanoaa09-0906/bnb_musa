@@ -21,7 +21,7 @@
 """
 from __future__ import annotations
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 _APPLIED = False
 _INFO = {}
@@ -64,3 +64,7 @@ apply()
 
 # v0.2.0: MUSA ports of the fork's 2/3-bit quantization and 4-bit blockwise optimizers
 from . import q3bit, optim4bit  # noqa: E402,F401
+
+# v0.3.0: native MUSA kernels (csrc_musa -> libbitsandbytes_musa.so). Optional: when the
+# library is missing or BNB_MUSA_NATIVE=0, everything falls back to the pure-torch paths.
+from . import native  # noqa: E402,F401
