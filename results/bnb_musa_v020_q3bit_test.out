@@ -1,0 +1,52 @@
+[W1222 12:00:06.692339421 OperatorEntry.cpp:208] Warning: Warning only once for all operators,  other operators may also be overridden.
+  Overriding a previously registered kernel for the same operator and the same dispatch key
+  operator: aten::multinomial(Tensor self, SymInt num_samples, bool replacement=False, *, Generator? generator=None) -> Tensor
+    registered at /data/gh/git/pytorch/build/aten/src/ATen/RegisterSchema.cpp:6
+  dispatch key: PrivateUse1
+  previous kernel: registered at /data/gh/git/pytorch/aten/src/ATen/VmapModeRegistrations.cpp:36
+       new kernel: registered at /usr/local/lib/python3.10/dist-packages/torchada/csrc/musa_ops.mu:355 (function operator())
+2026-12-22 12:00:06 | _patch | 140121901880512 | INFO : MUSA out_dtype backport armed for torch.mm, torch.bmm (probe deferred to the first out_dtype call)
+2026-12-22 12:00:06 | _patch | 140121901880512 | INFO : TORCHADA_TRANSFORMER_ENGINE_FA2: Transformer Engine's attention backend now sees the CUDA-equivalent compute capability
+2026-12-22 12:00:06 | ops | 140121901880512 | WARNING : Failed to load CPU gemm_4bit_forward from kernels-community: No module named 'kernels'. Please make sure you already `pip install kernels` and the kernels >= 0.11.1
+bnb_musa 0.2.0 ｜ q3bit file: /root/autodl-tmp/bnb_musa_v2/bnb_musa/q3bit.py
+native_available(): False （应为 False → 纯 torch 路径）
+
+===== 1) pack_3bit / unpack_3bit 往返 =====
+  codes (37, 64) -> packed (37, 24) torch.uint8 unpack (37, 64) | equal: True | device: musa:0 musa:0
+
+===== 2) quantize_3bit / dequantize_3bit =====
+  3bit: packed (512, 192) torch.uint8 absmax (512, 8) torch.float32 | dq (512, 512) torch.float32 musa:0 | rel_err 0.2157
+  3bit storage: packed 98304.0 B + absmax 16384.0 B = 114688.0 B / 262144 weights = 0.438 B/param (fp32 = 4.0)
+  3bit block=128: rel_err 0.2353
+  2bit: packed (512, 128) absmax (512, 8) | dq (512, 512) torch.float32 musa:0 | rel_err 0.5058 | 0.312 B/param
+  non-aligned (37,53): OK | shape (37, 53) torch.float32 | rel_err 0.2121
+
+===== 3) gemm_3bit / gemm_3bit_transposed =====
+  gemm_3bit: (8, 512) torch.float32 musa:0 | vs x@dequant.T maxdiff 0.00e+00 | vs full-precision rel_err 0.2174
+  gemm_3bit_transposed: (8, 512) torch.float32 | vs y@dequant maxdiff 0.00e+00
+
+===== 4) QuantLinear3bit：from_linear / forward / backward / no_grad =====
+  packed (128, 96) musa:0 | absmax (128, 4) musa:0 | lora_A (8, 256) musa:0 | lora_B (128, 8)
+  forward: (4, 128) torch.float32 | vs manual ref rel_err 0.00e+00
+  backward: x.grad (4, 256) finite=True | A.grad finite=True | B.grad finite=True | packed.grad=None | requires_grad(A,B)=True,True
+    grad cos(x) = 1.000000 | rel_err 0.0000
+    grad cos(A) = 1.000000 | rel_err 0.0000
+    grad cos(B) = 1.000000 | rel_err 0.0000
+  no_grad forward: rel diff vs grad-path output 0.00e+00 | shape (4, 128)
+
+===== 5) QuantLinear3bit LoRA 用 AdamW4bit 训练几步 =====
+2026-12-22 12:00:11 | warnings | 140121901880512 | WARNING : /root/autodl-tmp/bnb_musa_v2/test_q3bit_musa.py:107: UserWarning: Converting a tensor with requires_grad=True to a scalar may lead to unexpected behavior.
+Consider using tensor.detach() first. (Triggered internally at /data/gh/git/pytorch/torch/csrc/autograd/generated/python_variable_methods.cpp:837.)
+  losses.append(round(float(l), 4))
+
+  losses: [0.1094, 0.1014, 0.0615, 0.0385, 0.0275] | state_bytes: 3168 | finite: True
+
+===== 6) convert_linears_3bit（MLP，skip 最后一层）=====
+  replaced: 2 | types: ['QuantLinear3bit', 'ReLU', 'QuantLinear3bit', 'Linear']
+  forward/backward OK | out (3, 16) | trainable tensors: 6 | trainable params: 3856 | loss 0.0221
+
+===== 7) bf16 QuantLinear3bit =====
+  bf16 grad-path: (2, 64) torch.bfloat16 finite= True
+  bf16 backward: x.grad finite=True dtype=torch.bfloat16 | A.grad finite=True
+
+DONE

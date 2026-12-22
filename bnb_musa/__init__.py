@@ -1,10 +1,17 @@
 # -*- coding: utf-8 -*-
-"""bnb_musa — 让 bitsandbytes 0.50.2 在摩尔线程 MUSA（MTT S4000）上可用。
+"""bnb_musa — bitsandbytes 0.50.2 + 2/3-bit quant + 4-bit optimizers on Moore Threads MUSA.
 
 用法：
     import bnb_musa          # 自动 import torchada → import bitsandbytes → 注册 musa 核
     import bitsandbytes as bnb
     lin = bnb.nn.Linear4bit(64, 64, compute_dtype=torch.bfloat16).to("musa")
+
+    # v0.2.0: quantization & 4-bit optimizers (pure-torch ports of the bitsandbytes-CPU fork)
+    from bnb_musa import q3bit                 # pack/unpack/quantize/dequantize 3/2-bit,
+                                               # gemm_3bit, gemm_3bit_transposed,
+                                               # QuantLinear3bit, convert_linears_3bit
+    from bnb_musa.optim4bit import (AdamW4bit, Lion4bit, SGD4bit, RMSprop4bit,
+                                    Adagrad4bit, AdEMAMix4bit, Muon4bit)
 
 原理：
   · torch_musa 的 device type 是 "musa"；bnb 没注册这个设备的 kernel，
@@ -14,7 +21,7 @@
 """
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 _APPLIED = False
 _INFO = {}
@@ -54,3 +61,6 @@ def apply(verbose: bool = False):
 
 
 apply()
+
+# v0.2.0: MUSA ports of the fork's 2/3-bit quantization and 4-bit blockwise optimizers
+from . import q3bit, optim4bit  # noqa: E402,F401

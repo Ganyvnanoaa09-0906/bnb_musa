@@ -1,0 +1,46 @@
+[W1222 12:00:59.553384536 OperatorEntry.cpp:208] Warning: Warning only once for all operators,  other operators may also be overridden.
+  Overriding a previously registered kernel for the same operator and the same dispatch key
+  operator: aten::multinomial(Tensor self, SymInt num_samples, bool replacement=False, *, Generator? generator=None) -> Tensor
+    registered at /data/gh/git/pytorch/build/aten/src/ATen/RegisterSchema.cpp:6
+  dispatch key: PrivateUse1
+  previous kernel: registered at /data/gh/git/pytorch/aten/src/ATen/VmapModeRegistrations.cpp:36
+       new kernel: registered at /usr/local/lib/python3.10/dist-packages/torchada/csrc/musa_ops.mu:355 (function operator())
+2026-12-22 12:00:59 | _patch | 140105737397440 | INFO : MUSA out_dtype backport armed for torch.mm, torch.bmm (probe deferred to the first out_dtype call)
+2026-12-22 12:00:59 | _patch | 140105737397440 | INFO : TORCHADA_TRANSFORMER_ENGINE_FA2: Transformer Engine's attention backend now sees the CUDA-equivalent compute capability
+2026-12-22 12:00:59 | ops | 140105737397440 | WARNING : Failed to load CPU gemm_4bit_forward from kernels-community: No module named 'kernels'. Please make sure you already `pip install kernels` and the kernels >= 0.11.1
+bnb_musa 0.2.0 | optim4bit OK, device: musa:0
+
+===== 1) AdamW4bit vs torch.optim.AdamW（10 步）=====
+  step  1 rel_diff 0.0000
+  step  2 rel_diff 0.0002
+  step  5 rel_diff 0.0004
+  step 10 rel_diff 0.0006
+  state_bytes=1056（1.031 B/param）| fp32 AdamW state=8192（8 B/param）| 节省 7.76x | state device ['musa:0']
+  non-multiple n=300: finite=True state_bytes=528 (1.760 B/param)
+
+===== 2) Lion4bit vs fp32 Lion 参考 =====
+  Lion4bit rel_diff 0.0001 | state 0.516 B/param | device ['musa:0'] | finite True
+
+===== 3) SGD4bit（momentum）vs fp32 参考 =====
+  SGD4bit rel_diff 0.0014 | state 0.516 B/param | device ['musa:0'] | finite True
+
+===== 4) RMSprop4bit vs fp32 参考 =====
+  RMSprop4bit rel_diff 0.0264 | state 0.516 B/param | device ['musa:0'] | finite True
+
+===== 5) Adagrad4bit vs fp32 参考 =====
+  Adagrad4bit rel_diff 0.0025 | state 0.516 B/param | device ['musa:0'] | finite True
+
+===== 6) AdEMAMix4bit vs fp32 参考 =====
+  AdEMAMix4bit rel_diff 0.0006 | state 1.547 B/param | device ['musa:0'] | finite True
+
+===== 7) Muon4bit vs fp32 Muon 参考（2D 矩阵 + 1D 向量）=====
+  Muon4bit(2D 32x48) rel_diff 0.0011 | state 0.516 B/param | device ['musa:0'] | finite True
+  Muon4bit(1D 512) finite=True | state 0.516 B/param
+
+===== 8) 内存对照 =====
+  AdamW4bit 1.03 B/param vs fp32 AdamW 8 B/param → 7.76x less
+  Lion/SGD4bit/RMSprop4bit/Adagrad4bit (1024 params): 528 B → 0.516 B/param vs fp32 1-state 4 B/param → 7.75x less
+  Muon4bit: 0.516 B/param vs fp32 momentum 4 B/param → 7.75x less
+  AdEMAMix4bit: 1.55 B/param
+
+DONE

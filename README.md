@@ -1,102 +1,164 @@
-# bnb_musa — 让 bitsandbytes 在摩尔线程 MUSA 上跑起来
+# bnb_musa — bitsandbytes + quantization & 4-bit optimizers on Moore Threads MUSA
 
-> 状态：**v0.1 可用**（2026-12-22，MTT S4000 实测通过）
+> 状态：**v0.2.0 可用**（2026-12-22，MTT S4000 实测通过）
 > 环境：torch 2.11.0.post1 + torch_musa 2.11.0.post1（MUSA 5.2.0）+ torchada 0.1.122 + bitsandbytes 0.50.2 + Python 3.10
 
 ## 一句话
 
-`import bnb_musa` → 自动 `import torchada`、`import bitsandbytes`，并把 bitsandbytes 自带的
-纯 PyTorch 量化核注册到 MUSA 设备。之后 `bnb.nn.Linear4bit` / `Linear8bitLt` / `bnb.optim.*`
-（8bit 优化器）/ HF `BitsAndBytesConfig` + PEFT QLoRA 全部可用。
+`import bnb_musa` 之后，bitsandbytes 0.50.2 在 MUSA 上有纯 PyTorch 核可用：
+**4bit（nf4/fp4 + double quant）`Linear4bit`、`Linear8bitLt`、8bit 优化器、HF `BitsAndBytesConfig`、PEFT QLoRA**；
+从 v0.2.0 起还多了 **2/3-bit 量化（q3bit：pack/quantize/dequantize/gemm + `QuantLinear3bit` 冻结 base + LoRA）**
+和 **4-bit blockwise 优化器家族（`optim4bit`：AdamW4bit / Lion4bit / SGD4bit / RMSprop4bit / Adagrad4bit / AdEMAMix4bit / Muon4bit）**。
+
+## 安装
+
+```bash
+pip install bnb_musa-0.2.0-py3-none-any.whl     # 或从 GitHub Release v0.2.0 下载
+# 依赖：bitsandbytes==0.50.2、torchada>=0.1.122（pip 自动装）；torch_musa/torch 需预装自摩尔线程官方源
+```
 
 ## 用法
 
 ```python
-import sys
-sys.path.insert(0, "/root/autodl-tmp")   # bnb_musa 所在目录（本机已放好）
-
-import bnb_musa                          # ← 必须第一个 import（会先 import torchada + bitsandbytes）
-# 之后正常写：
+import bnb_musa                          # ← 必须第一个 import（会自动 import torchada + bitsandbytes 并注册核）
 import torch, bitsandbytes as bnb
-from transformers import BitsAndBytesConfig, AutoModelForCausalLM
-from peft import LoraConfig, get_peft_model
 
+# ---- v0.1.0 核心：4bit / 8bit ----
 lin = bnb.nn.Linear4bit(1024, 1024, compute_dtype=torch.bfloat16, quant_type="nf4").to("musa")
+lin8 = bnb.nn.Linear8bitLt(1024, 1024, has_fp16_weights=False).to("musa")
+opt8 = bnb.optim.Adam8bit(lin8.parameters(), lr=1e-3)
+
+# ---- v0.2.0：2/3-bit 量化 + LoRA ----
+from bnb_musa import q3bit
+ql = q3bit.QuantLinear3bit.from_linear(nn.Linear(1024, 1024).to("musa"), block=64, lora_r=8)
+y = ql(torch.randn(2, 1024, device="musa"))          # frozen 3-bit base + trainable LoRA
+# 或直接用量化原语：
+packed, absmax = q3bit.quantize_3bit(w, block=64)    # (N, K) 权重（musa）→ uint8 packed + fp32 absmax
+w_dq = q3bit.dequantize_3bit(packed, absmax, w.shape, block=64)
+logits = q3bit.gemm_3bit(x, packed, absmax, block=64)   # x @ dequant(w).T
+q3bit.convert_linears_3bit(model, block=64, lora_r=8)   # 原地把 nn.Linear 换成 QuantLinear3bit（默认跳过 lm_head）
+
+# ---- v0.2.0：4-bit blockwise 优化器（fp32 参数）----
+from bnb_musa.optim4bit import (AdamW4bit, Lion4bit, SGD4bit, RMSprop4bit,
+                                Adagrad4bit, AdEMAMix4bit, Muon4bit)
+opt = AdamW4bit(model.parameters(), lr=1e-3, weight_decay=0.01)
+opt.state_bytes()      # 实际优化器状态字节数（如 AdamW4bit ≈ 1.03 B/param）
 ```
 
 ⚠️ 注意：
-- 不要先 `import bitsandbytes`（没有 torchada 时它在 import 时就会报
-  `torch._C has no attribute _cuda_getCurrentRawStream`）。
-- 不要直接 `import peft`（它也可能触发上面的错误）；先 `import bnb_musa` 即可。
-- `google/protobuf` 的 "mate not installed" 之类警告与本库无关，可忽略。
+- 不要先 `import bitsandbytes` / `import peft`（没有 torchada 打补丁时它们在 import 期就报
+  `torch._C has no attribute '_cuda_getCurrentRawStream'`）。先 `import bnb_musa` 即可。
+- `import torchada` 会打印几行 INFO 日志，正常；`google/protobuf` 的 "mate not installed" 警告与本库无关。
 
-## 实测结果（MTT S4000，2026-12-22）
+## v0.2.0 实测（MTT S4000，2026-12-22）
+
+### q3bit（纯 torch 路径；`native_available() == False`）
 
 | 测试 | 结果 |
 |---|---|
-| `quantize_4bit/dequantize_4bit` nf4/fp4 × compress_statistics T/F | 全 OK；重建相对误差 nf4 ≈ 0.092、fp4 ≈ 0.123（bf16 输入，符合 4bit 预期） |
-| `bnb.nn.Linear4bit` forward（nf4/fp4 × double-quant T/F） | 全 OK；相对 fp32 参考误差 ≈ 0.0021~0.0023（bf16 舍入量级），finite |
-| `Linear4bit` backward（对输入 x 的梯度） | OK；与 fp32 autograd 参考 cos=1.00000，相对误差 0.0028（bf16） |
+| `pack_3bit`/`unpack_3bit` 往返（37×64 uint8 codes） | equal=True；packed (37,24) uint8，全部在 musa:0 |
+| `quantize_3bit`/`dequantize_3bit` 512×512 f32，block=64 | rel_err **0.2157**；dq float32 musa:0；**0.438 B/param**（fp32 的 10.9%）；block=128 → 0.2353 |
+| `quantize_2bit`/`dequantize_2bit` 512×512 | rel_err 0.5058（实验性）；0.312 B/param |
+| 非对齐 shape（37×53，pad 路径） | OK，rel_err 0.2121 |
+| `gemm_3bit`（8×512） | vs `x @ dequant.T` maxdiff = 0；vs 全精度 rel_err 0.2174 |
+| `gemm_3bit_transposed` | vs `y @ dequant` maxdiff = 0 |
+| `QuantLinear3bit.from_linear`（256→128，lora_r=8） | packed/absmax/lora_A/lora_B 全在 musa:0；forward vs 手写参考 rel_err = 0 |
+| backward 梯度 | x.grad / lora_A.grad / lora_B.grad 与 fp32 autograd 参考 **cos=1.000000, rel_err=0.0000**；packed.grad=None（冻结） |
+| no_grad 的 `gemm_3bit` 路径 | 与 grad 路径输出 rel diff = 0 |
+| LoRA 用 `AdamW4bit` 训练 5 步 | loss 0.1094 → 0.1014 → 0.0615 → 0.0385 → 0.0275；state_bytes=3168（3072 个 LoRA 参数） |
+| `convert_linears_3bit`（MLP，skip 最后一层） | 替换 2/3 层；forward/backward OK；trainable 6 张量 / 3,856 参数 |
+| bf16 `QuantLinear3bit` | forward/backward OK，x.grad bf16 finite |
+
+### optim4bit（纯 torch 路径；全部状态张量在 musa:0）
+
+| 优化器 | 对拍参考（8~10 步） | 相对误差 | state_bytes |
+|---|---|---|---|
+| `AdamW4bit` | `torch.optim.AdamW`（lr 1e-3, wd 0.01）10 步 | step1 0.0000 → step10 **0.0006** | **1.031 B/param**（1024 参数 → 1056 B；fp32 AdamW 8192 B → **7.76× 省**） |
+| `Lion4bit` | fp32 Lion 手写参考 8 步 | 0.0001 | 0.516 B/param |
+| `SGD4bit`（momentum 0.9） | fp32 参考 8 步 | 0.0014 | 0.516 B/param |
+| `RMSprop4bit` | fp32 参考 8 步 | 0.0264 | 0.516 B/param |
+| `Adagrad4bit` | fp32 参考 8 步 | 0.0025 | 0.516 B/param |
+| `AdEMAMix4bit` | fp32 参考 8 步 | 0.0006 | 1.547 B/param |
+| `Muon4bit`（2D 32×48） | fp32 Muon 参考 6 步（含 Newton-Schulz） | 0.0011 | 0.516 B/param（fp32 momentum 的 1/7.75） |
+| `Muon4bit`（1D 512） | finite=True | — | 0.516 B/param |
+| 非 256 整数倍 n=300（AdamW4bit） | 3 步跑通 finite=True | — | 528 B（1.76 B/param；block padding 开销） |
+
+> RMSprop4bit 的 2.6% 偏差来自对 4-bit 量化后的平方梯度状态取 sqrt（小值被量化），属预期量化噪声。
+
+## v0.1.0 核心实测（MTT S4000，2026-12-22）
+
+| 测试 | 结果 |
+|---|---|
+| `quantize_4bit/dequantize_4bit` nf4/fp4 × compress_statistics T/F | 全 OK；重建相对误差 nf4 ≈ 0.092、fp4 ≈ 0.123 |
+| `bnb.nn.Linear4bit` forward（nf4/fp4 × double-quant T/F） | 全 OK；相对 fp32 参考误差 ≈ 0.0021~0.0023 |
+| `Linear4bit` backward | cos=1.00000，相对误差 0.0028（bf16） |
 | 1024×1024 nf4 forward（bf16, batch 2） | ≈ 1.6 ms/次，误差 0.0022 |
-| 3D 输入 + bias=None（fp4, fp16） | OK |
 | `bnb.nn.Linear8bitLt` forward（has_fp16_weights=False/True） | 全 OK；相对 dequant-fp32 参考误差 0.0062 / 0.0069 |
-| `bnb.optim.Adam8bit`（5 步 vs torch.optim.AdamW） | 全 OK；rel_diff = 0.0000（每步一致） |
+| `bnb.optim.Adam8bit`（5 步 vs torch.optim.AdamW） | rel_diff = 0.0000（每步一致） |
 | `Adam32bit` / `AdamW8bit` / `Lion8bit` | OK |
-| PEFT LoRA（玩具 MLP，两个 Linear4bit 层） | OK；4 个 LoRA 张量可训练、3 步 loss/grad 正常 |
-| HF tiny Llama 4bit `from_pretrained`（BitsAndBytesConfig） | OK；loss 5.537，backward 后 lm_head grad finite；14 个 Linear4bit 层 |
-| HF tiny Llama + PEFT LoRA（r=8, q_proj/v_proj, gradient_checkpointing） | OK；trainable 8 张量 / 8,192 参数；2 步 loss 5.6222 → 5.5372 |
-| HF `load_in_8bit` | OK；loss 5.6648，Linear8bitLt 模块 |
+| PEFT LoRA（玩具 MLP，两个 Linear4bit 层） | OK；4 个 LoRA 张量可训练 |
+| HF tiny Llama 4bit `from_pretrained` | OK；loss 5.537；14 个 Linear4bit 层 |
+| HF tiny Llama + PEFT LoRA | 8 张量 / 8,192 参数；2 步 loss 5.6222 → 5.5372 |
+| HF `load_in_8bit` | OK；loss 5.6648 |
 
-完整输出见 `results/bnb_musa_test{2..6}.out`。
+完整输出见 `results/`（v0.1: `bnb_musa_test{2..6}.out`；v0.2: `bnb_musa_v020_q3bit_test.out`、`bnb_musa_v020_optim4bit_test.out`）。
 
-## 原理（为什么之前失败 & 我们改了什么）
+## 原理（v0.1.0 核心）
 
-1. torch_musa 把设备注册为 `PrivateUse1`，device type 名字是 `"musa"`；`torch.cuda.is_available()` 被
-   torchada 改成 True。
-2. `torchada` 的补丁会把 `torch.library` 里 `"CUDA"` 的 dispatch 映射到 `PrivateUse1` →
-   `import bitsandbytes` 后 bnb 的 **CUDA 核**（`backends/cuda/ops.py`）被挂到了 PrivateUse1；
-   但 `torch.version.cuda = None` → cextension 选到 `libbitsandbytes_cpu.so`（CPU-only native lib），
-   所以一调用就 `Method 'cquantize_blockwise_fp32_nf4' not available in CPU-only version of bitsandbytes`。
-3. 修复：`bnb_musa/kernels.py` 读取 bnb `backends/default/ops.py` 源码、用捕获式
-   `register_kernel` 重新 exec 拿到全部纯 PyTorch 实现，再通过
-   `torch.library.Library("bitsandbytes", "IMPL").impl(name, fn, "PrivateUse1", allow_override=True)`
-   覆盖掉 torchada 映射过来的 CUDA 核（普通 `register_kernel(..., "musa")` 会被拒绝：PrivateUse1 已被占用）。
-4. 另外补齐 default 后端没有的核：
-   - `dequantize_4bit.out` / `dequantize_blockwise.out` / `gemv_4bit.out`（out= 变体）
-   - `int8_vectorwise_dequant`（A * stats * 1/127）
-   - `int8_double_quant`（行/列 absmax 量化 + outlier 抑制）
-   - `optimizer_update_8bit_blockwise`（blockwise 256 量化状态的 Adam/AdamW/LAMB/Lion 更新）
-5. `bnb.supported_torch_devices` 加入 `"musa"`。
+1. torch_musa 的设备是 `PrivateUse1`（device type `"musa"`）；torchada 把 `torch.library` 的 `"CUDA"` 注册映射到
+   PrivateUse1。bnb 导入后其 CUDA 核挂在 musa 上，但 `torch.version.cuda=None` → cextension 选了
+   `libbitsandbytes_cpu.so`（CPU-only）→ 一调用就 `not available in CPU-only version of bitsandbytes`。
+2. `bnb_musa/kernels.py` 读取 bnb `backends/default/ops.py` 源码、用捕获式 `register_kernel` 重新 exec 拿到全部
+   纯 torch 实现，再用 `torch.library.Library("bitsandbytes","IMPL").impl(name, fn, "PrivateUse1", allow_override=True)`
+   覆盖（普通 `register_kernel(...,"musa")` 因 PrivateUse1 已被占会报错）。
+3. 补 6 个 default 缺的核：`dequantize_4bit.out` / `dequantize_blockwise.out` / `gemv_4bit.out` /
+   `int8_vectorwise_dequant` / `int8_double_quant` / `optimizer_update_8bit_blockwise`。
+   共注册 **19** 个 musa 核（captured 13 + extra 6），0 失败。
+4. `bnb.supported_torch_devices` 加 `"musa"`；`import bnb_musa` 自动 `import torchada` → `import bitsandbytes` → apply。
 
-共注册 **19 个** musa 核（captured 13 + extra 6），0 失败。
+### v0.2.0 迁移的改动
+
+- **q3bit**（来自 bitsandbytes-CPU fork `q3bit.py`）：`_NATIVE_FORCED_OFF = True` 强制纯 torch（MUSA 无 CPU native 库）；
+  `_quantize` 的 pad 零张量改为 `device=flat.device`；`QuantLinear3bit.forward` 的 bias 先 `.to(x.dtype)`；
+  `gemm_3bit` / `gemm_3bit_transposed` 走 `dequantize_3bit` 后的 `x.float() @ w.t()`。API 与 fork 一致
+  （pack_3bit/unpack_3bit、quantize_3bit/2bit、dequantize_3bit/2bit、gemm_3bit、gemm_3bit_transposed、
+  QuantLinear3bit、convert_linears_3bit、native_available；`_set_force_torch` 保留）。
+- **optim4bit**（来自 fork `optim/{adamw4bit,blockwise4bit,muon4bit}.py`）：`_FORCED_OFF = True` 永远走纯 torch；
+  状态张量（state1/state2/absmax1/absmax2）与 pad 全部建在 `p.device`；`_QMAP` 按设备缓存（`_qmap_dev`），
+  `_unpack4`/`_pack4` 的输出张量也在输入 device 上；`muon4bit` 的状态同理。新增 `bnb_musa/optim4bit/__init__.py` 统一导出。
+- `bnb_musa/__init__.py` import 时挂上 `q3bit` 与 `optim4bit` 子模块（`__version__ = "0.2.0"`），并新增 `pyproject.toml`。
 
 ## 限制 / 注意
 
-- **性能**：4bit 的 forward 走 "dequantize 整块权重 + F.linear"（纯 torch），没有 CUDA fused kernel 快；
-  小层/小模型验证和 QLoRA 训练没问题，大模型推理会明显慢于 CUDA 版。`torch.compile` 被禁用（eager）。
-- **依赖闭包**：按 0.50.2 的 `backends/default/ops.py` 源码捕获函数实现，其他 bnb 版本 API 若变需重新适配。
-- **8bit 训练**：`Linear8bitLt` 的 forward（含 outlier 混合精度路径）已验证；`int8_double_quant`
-  的 backward 路径数值没有逐项对照（QLoRA 不用它）。
-- optimizer 8bit 只实现 adam/adamw/lamb(同 adam)/lion；`skip_zeros=True` 不支持（会 raise）。
-- 本实现只做 forward+backward 数值正确的 fallback，不做 CUDA 级性能优化。
-- 需要系统里已经装好 `torchada`（官方路线）；没有 torchada 时 `import bnb_musa` 会明确报错。
+- **性能**：全部是纯 torch fallback（4bit forward = 整块反量化 + `F.linear`；q3bit GEMM 也要先反量化），
+  无 fused kernel、`torch.compile` 禁用；小模型/QLoRA 验证可用，大模型推理明显慢于 CUDA 版。
+- **版本绑定**：按 bitsandbytes 0.50.2 的 `backends/default/ops.py` 捕获；换 bnb 版本需适配。
+- **4-bit 优化器只支持 fp32 参数**（与 fork 一致）；blocksize 固定 256（`BLOCKSIZE`）；非 256 倍数有 padding 开销。
+- **q3bit**：3-bit 稳定、2-bit 实验性（rel_err ≈ 0.51）；`BNB_Q3BIT_CLIP` 的 `torch.quantile` 分支未在 MUSA 上测过。
+- **8bit 训练**：`Linear8bitLt` forward 已验证；`int8_double_quant` backward 数值未逐项对照（QLoRA 不用）。
+- 8bit optimizer 只实现 adam/adamw/lamb/lion；`skip_zeros=True` 不支持（会 raise）。
+- 需要预装 `torchada`；`torch_musa` 来自摩尔线程官方源。
 
 ## 文件
 
 ```
 bnb_musa/
-  __init__.py          import 时自动 apply()
-  kernels.py           捕获 default 核 + 补缺核 + 注册到 PrivateUse1
-  README.md
-  results/             MTT 实测输出（test2~test6）
-  tests/               测试脚本副本
-```
-
-## 远程位置（MTT 实例）
-
-```
-/root/autodl-tmp/bnb_musa/        包目录（sys.path 里加 /root/autodl-tmp 即可 import bnb_musa）
-/root/autodl-tmp/_tiny_llama/     HF 测试用的小 Llama
-/root/autodl-tmp/_bnb_musa_test*.py  测试脚本
-/root/autodl-tmp/bnb_musa_test*.out  输出
+  __init__.py            import 时 apply()；挂 q3bit / optim4bit；__version__="0.2.0"
+  kernels.py             v0.1.0 musa 核注册（19 个）
+  q3bit.py               v0.2.0 2/3-bit 量化 + GEMM + QuantLinear3bit/LoRA
+  optim4bit/
+    __init__.py          导出 AdamW4bit, Lion4bit, SGD4bit, RMSprop4bit, Adagrad4bit, AdEMAMix4bit, Muon4bit
+    adamw4bit.py         AdamW4bit + _qmap_dev/_pack4/_unpack4 等（device-aware）
+    blockwise4bit.py     Lion4bit/SGD4bit/RMSprop4bit/Adagrad4bit/AdEMAMix4bit
+    muon4bit.py          Muon4bit + zeropower_via_newtonschulz5
+pyproject.toml
+docs/
+  dev18_bnb_musa.md / _EN.md                 v0.1.0 说明
+  dev19_bnb_musa_v0.2.0.md / _EN.md          v0.2.0 说明（q3bit + optim4bit）
+tests/
+  test_bnb_musa_{2..6}.py                     v0.1.0 测试脚本
+  test_q3bit_musa.py, test_optim4bit_musa.py  v0.2.0 测试脚本
+results/
+  bnb_musa_test{2..6}.out                     v0.1.0 原始输出
+  bnb_musa_v020_q3bit_test.out, bnb_musa_v020_optim4bit_test.out   v0.2.0 原始输出
 ```

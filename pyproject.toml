@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bnb_musa"
+version = "0.2.0"
+description = "bitsandbytes 0.50.2 on Moore Threads MUSA (MTT S4000): pure-PyTorch kernels for 4-bit/8-bit linear, 8-bit optimizers, QLoRA/PEFT, plus 2/3-bit quantisation and 4-bit blockwise optimizers"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "lead (DSH)" }]
+dependencies = [
+    "bitsandbytes==0.50.2",
+    "torchada>=0.1.122",
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.optional-dependencies]
+test = ["peft>=0.21", "transformers>=5.0"]
+
+[tool.setuptools.packages.find]
+include = ["bnb_musa*"]
