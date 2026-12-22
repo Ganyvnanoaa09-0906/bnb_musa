@@ -1,0 +1,26 @@
+[W1222 11:45:30.391639552 OperatorEntry.cpp:208] Warning: Warning only once for all operators,  other operators may also be overridden.
+  Overriding a previously registered kernel for the same operator and the same dispatch key
+  operator: aten::multinomial(Tensor self, SymInt num_samples, bool replacement=False, *, Generator? generator=None) -> Tensor
+    registered at /data/gh/git/pytorch/build/aten/src/ATen/RegisterSchema.cpp:6
+  dispatch key: PrivateUse1
+  previous kernel: registered at /data/gh/git/pytorch/aten/src/ATen/VmapModeRegistrations.cpp:36
+       new kernel: registered at /usr/local/lib/python3.10/dist-packages/torchada/csrc/musa_ops.mu:355 (function operator())
+2026-12-22 11:45:31 | _patch | 140525584078016 | INFO : MUSA out_dtype backport armed for torch.mm, torch.bmm (probe deferred to the first out_dtype call)
+2026-12-22 11:45:31 | _patch | 140525584078016 | INFO : TORCHADA_TRANSFORMER_ENGINE_FA2: Transformer Engine's attention backend now sees the CUDA-equivalent compute capability
+2026-12-22 11:45:31 | ops | 140525584078016 | WARNING : Failed to load CPU gemm_4bit_forward from kernels-community: No module named 'kernels'. Please make sure you already `pip install kernels` and the kernels >= 0.11.1
+===== A) grad 数值对比（x.grad vs fp32 autograd 参考）=====
+  grad cos=1.00000 rel_err=0.0028 ｜ out rel_err=0.0022
+
+===== B) 大层 1024x1024 nf4 前向（计时）=====
+  out (2, 1024) torch.bfloat16 ｜ 1.6 ms/次 ｜ rel_err 0.0022 ｜ finite=True
+
+===== C) Adam8bit 尝试 =====
+  Adam8bit FAIL RuntimeError: Method 'cadam_8bit_blockwise_grad_fp32' not available in CPU-only version of bitsandbytes.
+Reinstall with GPU support or use CUDA-enabled hardware.
+
+===== D) PEFT 可用? =====
+  peft not available: ModuleNotFoundError No module named 'peft'
+
+===== E) 3D 输入 / bias=None =====
+  3D fp4 OK: (2, 5, 64) torch.float16 True
+DONE

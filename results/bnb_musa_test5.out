@@ -1,0 +1,26 @@
+[W1222 11:47:22.673798779 OperatorEntry.cpp:208] Warning: Warning only once for all operators,  other operators may also be overridden.
+  Overriding a previously registered kernel for the same operator and the same dispatch key
+  operator: aten::multinomial(Tensor self, SymInt num_samples, bool replacement=False, *, Generator? generator=None) -> Tensor
+    registered at /data/gh/git/pytorch/build/aten/src/ATen/RegisterSchema.cpp:6
+  dispatch key: PrivateUse1
+  previous kernel: registered at /data/gh/git/pytorch/aten/src/ATen/VmapModeRegistrations.cpp:36
+       new kernel: registered at /usr/local/lib/python3.10/dist-packages/torchada/csrc/musa_ops.mu:355 (function operator())
+2026-12-22 11:47:22 | _patch | 139839913235648 | INFO : MUSA out_dtype backport armed for torch.mm, torch.bmm (probe deferred to the first out_dtype call)
+2026-12-22 11:47:22 | _patch | 139839913235648 | INFO : TORCHADA_TRANSFORMER_ENGINE_FA2: Transformer Engine's attention backend now sees the CUDA-equivalent compute capability
+2026-12-22 11:47:22 | ops | 139839913235648 | WARNING : Failed to load CPU gemm_4bit_forward from kernels-community: No module named 'kernels'. Please make sure you already `pip install kernels` and the kernels >= 0.11.1
+===== A) PEFT LoRA on bnb Linear4bit (toy MLP) =====
+mate not installed
+  trainable params: 4 tensors, 6144 total
+  names: ['base_model.model.lin1.lora_A.default.weight', 'base_model.model.lin1.lora_B.default.weight', 'base_model.model.lin2.lora_A.default.weight', 'base_model.model.lin2.lora_B.default.weight']
+  step 1 loss=0.0389 grad_norm(trainable)=0.0257
+  step 2 loss=0.0387 grad_norm(trainable)=0.0278
+  step 3 loss=0.0440 grad_norm(trainable)=0.0322
+  losses: [0.0389, 0.0387, 0.044] ｜ finite all: True
+
+===== B) transformers BitsAndBytesConfig 集成探查 =====
+  transformers 5.13.0
+Writing model shards:   0%|          | 0/1 [00:00<?, ?it/s]Writing model shards: 100%|██████████| 1/1 [00:00<00:00, 425.34it/s]
+Loading weights:   0%|          | 0/21 [00:00<?, ?it/s]Loading weights:  48%|████▊     | 10/21 [00:00<00:00, 55.51it/s]Loading weights: 100%|██████████| 21/21 [00:00<00:00, 80.57it/s]
+  from_pretrained 4bit OK: LlamaForCausalLM musa:0
+  forward loss: None
+DONE

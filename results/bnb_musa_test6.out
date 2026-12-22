@@ -1,0 +1,32 @@
+[W1222 11:47:57.673123539 OperatorEntry.cpp:208] Warning: Warning only once for all operators,  other operators may also be overridden.
+  Overriding a previously registered kernel for the same operator and the same dispatch key
+  operator: aten::multinomial(Tensor self, SymInt num_samples, bool replacement=False, *, Generator? generator=None) -> Tensor
+    registered at /data/gh/git/pytorch/build/aten/src/ATen/RegisterSchema.cpp:6
+  dispatch key: PrivateUse1
+  previous kernel: registered at /data/gh/git/pytorch/aten/src/ATen/VmapModeRegistrations.cpp:36
+       new kernel: registered at /usr/local/lib/python3.10/dist-packages/torchada/csrc/musa_ops.mu:355 (function operator())
+2026-12-22 11:47:57 | _patch | 140554591950016 | INFO : MUSA out_dtype backport armed for torch.mm, torch.bmm (probe deferred to the first out_dtype call)
+2026-12-22 11:47:57 | _patch | 140554591950016 | INFO : TORCHADA_TRANSFORMER_ENGINE_FA2: Transformer Engine's attention backend now sees the CUDA-equivalent compute capability
+2026-12-22 11:47:57 | ops | 140554591950016 | WARNING : Failed to load CPU gemm_4bit_forward from kernels-community: No module named 'kernels'. Please make sure you already `pip install kernels` and the kernels >= 0.11.1
+mate not installed
+===== A) HF tiny Llama load_in_4bit: forward loss + backward =====
+Loading weights:   0%|          | 0/21 [00:00<?, ?it/s]Loading weights:  19%|█▉        | 4/21 [00:03<00:14,  1.15it/s]Loading weights:  43%|████▎     | 9/21 [00:03<00:04,  2.97it/s]Loading weights:  95%|█████████▌| 20/21 [00:03<00:00,  8.48it/s]Loading weights: 100%|██████████| 21/21 [00:03<00:00,  5.54it/s]
+2026-12-22 11:48:11 | warnings | 140554591950016 | WARNING : /root/autodl-tmp/_bnb_musa_test6.py:20: UserWarning: Converting a tensor with requires_grad=True to a scalar may lead to unexpected behavior.
+Consider using tensor.detach() first. (Triggered internally at /data/gh/git/pytorch/torch/csrc/autograd/generated/python_variable_methods.cpp:837.)
+  print("  loss:", float(o.loss), "logits", tuple(o.logits.shape), o.logits.dtype)
+
+  loss: 5.537092685699463 logits (2, 8, 256) torch.bfloat16
+  requires_grad params: 7 with grad: 7
+  lm_head.grad finite: True
+  Linear4bit layers: 14 ｜ first weight torch.uint8 torch.Size([8192, 1]) musa:0
+
+===== B) HF tiny Llama + PEFT LoRA 训练 2 步 =====
+Loading weights:   0%|          | 0/21 [00:00<?, ?it/s]Loading weights:  71%|███████▏  | 15/21 [00:00<00:00, 107.40it/s]Loading weights: 100%|██████████| 21/21 [00:00<00:00, 48.05it/s] 
+  trainable: 8 tensors / 8192 params
+  step 1 loss=5.6222 grad_norm=1.0579
+  step 2 loss=5.5372 grad_norm=0.8824
+
+===== C) HF load_in_8bit 探查 =====
+Loading weights:   0%|          | 0/21 [00:00<?, ?it/s]Loading weights:  71%|███████▏  | 15/21 [00:00<00:00, 149.25it/s]Loading weights: 100%|██████████| 21/21 [00:00<00:00, 86.76it/s] 
+  8bit HF loss: 5.664839744567871 ｜ modules: Linear8bitLt
+DONE

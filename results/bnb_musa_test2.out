@@ -1,0 +1,34 @@
+[W1222 11:44:56.019097531 OperatorEntry.cpp:208] Warning: Warning only once for all operators,  other operators may also be overridden.
+  Overriding a previously registered kernel for the same operator and the same dispatch key
+  operator: aten::multinomial(Tensor self, SymInt num_samples, bool replacement=False, *, Generator? generator=None) -> Tensor
+    registered at /data/gh/git/pytorch/build/aten/src/ATen/RegisterSchema.cpp:6
+  dispatch key: PrivateUse1
+  previous kernel: registered at /data/gh/git/pytorch/aten/src/ATen/VmapModeRegistrations.cpp:36
+       new kernel: registered at /usr/local/lib/python3.10/dist-packages/torchada/csrc/musa_ops.mu:355 (function operator())
+2026-12-22 11:44:56 | _patch | 139811986117824 | INFO : MUSA out_dtype backport armed for torch.mm, torch.bmm (probe deferred to the first out_dtype call)
+2026-12-22 11:44:57 | _patch | 139811986117824 | INFO : TORCHADA_TRANSFORMER_ENGINE_FA2: Transformer Engine's attention backend now sees the CUDA-equivalent compute capability
+2026-12-22 11:44:57 | ops | 139811986117824 | WARNING : Failed to load CPU gemm_4bit_forward from kernels-community: No module named 'kernels'. Please make sure you already `pip install kernels` and the kernels >= 0.11.1
+info: {'n_kernels': 18, 'failed': [], 'bnb_version': '0.50.2'}
+torch 2.11.0.post1 device musa
+
+===== 1) functional 4bit quantize/dequantize =====
+  nf4  compress=False OK ｜ q (32768, 1) torch.uint8 ｜ dq (256, 256) torch.bfloat16 ｜ rel_err 0.0921
+  nf4  compress=True  OK ｜ q (32768, 1) torch.uint8 ｜ dq (256, 256) torch.bfloat16 ｜ rel_err 0.0921
+  fp4  compress=False OK ｜ q (32768, 1) torch.uint8 ｜ dq (256, 256) torch.bfloat16 ｜ rel_err 0.1226
+  fp4  compress=True  OK ｜ q (32768, 1) torch.uint8 ｜ dq (256, 256) torch.bfloat16 ｜ rel_err 0.1226
+
+===== 2) Linear4bit forward / backward =====
+  nf4  compress=False OK ｜ out (4, 128) torch.bfloat16 ｜ finite=True ｜ rel_err vs fp32 0.0023
+      backward: x.grad (4, 256) finite=True norm=0.0347 ｜ w.grad=None
+  nf4  compress=True  OK ｜ out (4, 128) torch.bfloat16 ｜ finite=True ｜ rel_err vs fp32 0.0021
+      backward: x.grad (4, 256) finite=True norm=0.0364 ｜ w.grad=None
+  fp4  compress=False OK ｜ out (4, 128) torch.bfloat16 ｜ finite=True ｜ rel_err vs fp32 0.0021
+      backward: x.grad (4, 256) finite=True norm=0.0418 ｜ w.grad=None
+  fp4  compress=True  OK ｜ out (4, 128) torch.bfloat16 ｜ finite=True ｜ rel_err vs fp32 0.0021
+      backward: x.grad (4, 256) finite=True norm=0.0412 ｜ w.grad=None
+
+===== 3) Linear8bitLt forward =====
+  has_fp16=False OK ｜ out (4, 128) torch.float16 ｜ finite=True ｜ rel_err vs dequant fp32 0.0062
+  has_fp16=True  OK ｜ out (4, 128) torch.float16 ｜ finite=True ｜ rel_err vs dequant fp32 0.0069
+
+DONE
