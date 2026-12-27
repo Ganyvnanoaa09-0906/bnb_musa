@@ -1,6 +1,7 @@
 # bnb_musa — bitsandbytes + quantization & 4-bit optimizers on Moore Threads MUSA
 
-> 状态：**v0.3.0 可用**（2026-12-22，MTT S4000 实测通过）— 在原 v0.1（4bit/8bit/QLoRA）+ v0.2（q3bit + 4bit 优化器）之上新增 **原生 MUSA 内核**（`csrc_musa/` → `libbitsandbytes_musa.so`，mcc 编译）
+> 状态：**v0.4.0 可用（MUSA dev1）**（2026-12-27，MTT S4000 实测通过）— 从 bnb-cpu dev17（CPU 端编号）迁来 4-bit 优化器升级：AdamW4bit 的 blocksize/dtype/无符号二阶矩码表、`optim_bits=4` 统一 `bnb.optim.*` 全家族、原生 MUSA 内核同步到 ABI `bnb_musa-native-0.4.0`（详见 [docs/musa_dev1_bnb_musa_v0.4.0.md](docs/musa_dev1_bnb_musa_v0.4.0.md)）
+> 前情：v0.1（4bit/8bit/QLoRA）→ v0.2（q3bit + 4bit 优化器家族）→ v0.3（原生 MUSA 内核 csrc_musa → libbitsandbytes_musa.so，mcc 编译）
 > 环境：torch 2.11.0.post1 + torch_musa 2.11.0.post1（MUSA 5.2.0）+ torchada 0.1.122 + bitsandbytes 0.50.2 + Python 3.10
 
 ## 一句话
@@ -9,6 +10,21 @@
 **4bit（nf4/fp4 + double quant）`Linear4bit`、`Linear8bitLt`、8bit 优化器、HF `BitsAndBytesConfig`、PEFT QLoRA**；
 从 v0.2.0 起还多了 **2/3-bit 量化（q3bit：pack/quantize/dequantize/gemm + `QuantLinear3bit` 冻结 base + LoRA）**
 和 **4-bit blockwise 优化器家族（`optim4bit`：AdamW4bit / Lion4bit / SGD4bit / RMSprop4bit / Adagrad4bit / AdEMAMix4bit / Muon4bit）**。
+从 v0.4.0 起再加 **4-bit 状态的统一优化器入口**：`bnb.optim.AdamW(..., optim_bits=4)` / `Adam` / `LAMB` / `SGD` / `LARS` / `Lion` / `RMSprop` / `Adagrad` / `AdEMAMix`（含调度），以及 AdamW4bit 的可配置 blocksize（64..1024）与 fp32/bf16/fp16/fp64 参数支持。
+
+## v0.4.0 新增（MUSA dev1）：从 bnb-cpu dev17 迁来的 4-bit 优化器升级
+
+- **AdamW4bit**：`blocksize` ∈ {64,128,256,512,1024}；参数 dtype fp32/bf16/fp16/fp64；二阶矩 v 用 16 级**无符号**码表 `code→code/15`（原来只有 8 个正级）
+- **统一 `bnb.optim.*` 的 `optim_bits=4`**（运行时补丁，stock bnb 0.50.2 即可用；若已装 bnb-cpu dev17+ 会自动跳过）：
+  覆盖 Adam / AdamW / LAMB / SGD(momentum) / LARS / Lion / RMSprop / Adagrad / AdEMAMix（含 t_alpha/t_beta3 调度）；
+  `min_8bit_size` 小参数回退 fp32 状态；`optim_bits=8/32` 不变。状态 1.03125 B/param（两状态）/ 0.516（单状态）/ 1.547（AdEMAMix）
+- **原生 MUSA 内核同步**（改 `csrc_musa/bnb_musa_kernels.mu` 并重建 `.so`）：二阶矩改无符号码表；ABI → `bnb_musa-native-0.4.0`。
+  MUSA 上 fp32 + n%256==0 + blocksize 256 + `skip_zeros=False` 走原生，其余自动走纯 torch；旧 v0.3.0 `.so` 会被 ABI 检查拒绝并回退（不会算错）
+- **MTT S4000 实测**：AdamW4bit 的 5×4 blocksize×dtype 矩阵 PASS；统一 10 组家族 PASS；native vs torch 状态码 **0 个 nibble 不同**（absmax ≤1.3e-7、p ≤2.4e-7）；`AdamW(optim_bits=4) == AdamW4bit` 逐位一致；
+  AdamW4bit n=1,048,576 步耗时 **native 0.459 ms vs torch 2.207 ms（4.81×）**
+- **CPU 对拍**：与 bnb-cpu dev17 原生内核 42/42 用例通过（状态码一致，2 处单 nibble ±1 tie-flip；absmax/参数 1-ulp 容差内）
+- 产物：`tests/test_v040_musa.py`、`tests/cpu_parity_v040.py`、`tests/cpu_selftest_v040.py`；原始输出在 `results/bnb_musa_v040_*`
+- **顺带发现 bnb-cpu dev17 的一个原生 AVX2 bug**：`optimizer_4bit_blockwise_avx2` 的 2-state 向量路径对 AdEMAMix 用了 Adam 更新式，忽略 `alpha`/慢 EMA `s3`（`alpha=5` 与 `alpha=0` 结果逐位相同）。bnb_musa 的 pure-torch 与原生 MUSA 内核都实现**正确的** AdEMAMix 公式（与 dev17 标量内核一致）。详见 v0.4.0 文档
 
 ## v0.3.0 新增：原生 MUSA 内核（csrc_musa → libbitsandbytes_musa.so）
 
@@ -52,7 +68,7 @@ q3bit rel ~1e-7；4bit 优化器 rel_diff 与纯 torch 路径相同（AdamW4bit 
 ## 安装
 
 ```bash
-pip install bnb_musa-0.2.0-py3-none-any.whl     # 或从 GitHub Release v0.2.0 下载
+pip install dist/bnb_musa-0.4.0-py3-none-any.whl     # 或从 GitHub Release v0.4.0 下载
 # 依赖：bitsandbytes==0.50.2、torchada>=0.1.122（pip 自动装）；torch_musa/torch 需预装自摩尔线程官方源
 ```
 
@@ -82,6 +98,14 @@ from bnb_musa.optim4bit import (AdamW4bit, Lion4bit, SGD4bit, RMSprop4bit,
                                 Adagrad4bit, AdEMAMix4bit, Muon4bit)
 opt = AdamW4bit(model.parameters(), lr=1e-3, weight_decay=0.01)
 opt.state_bytes()      # 实际优化器状态字节数（如 AdamW4bit ≈ 1.03 B/param）
+
+# ---- v0.4.0：统一 bnb.optim 类的 optim_bits=4（全部家族，1.03 B/param 两状态）----
+opt = bnb.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=0.01, optim_bits=4)
+opt = bnb.optim.Lion(model.parameters(), lr=1e-4, optim_bits=4)
+opt = bnb.optim.AdEMAMix(model.parameters(), lr=1e-3, optim_bits=4, alpha=5.0)
+
+# ---- v0.4.0：AdamW4bit 可选 blocksize 64..1024 + bf16/fp16/fp32/fp64 参数 ----
+opt = AdamW4bit(model.parameters(), lr=1e-4, blocksize=128)
 ```
 
 ⚠️ 注意：
@@ -172,7 +196,8 @@ opt.state_bytes()      # 实际优化器状态字节数（如 AdamW4bit ≈ 1.03
 - **性能**：全部是纯 torch fallback（4bit forward = 整块反量化 + `F.linear`；q3bit GEMM 也要先反量化），
   无 fused kernel、`torch.compile` 禁用；小模型/QLoRA 验证可用，大模型推理明显慢于 CUDA 版。
 - **版本绑定**：按 bitsandbytes 0.50.2 的 `backends/default/ops.py` 捕获；换 bnb 版本需适配。
-- **4-bit 优化器只支持 fp32 参数**（与 fork 一致）；blocksize 固定 256（`BLOCKSIZE`）；非 256 倍数有 padding 开销。
+- **4-bit 优化器**：v0.4.0 起 `AdamW4bit` 支持 fp32/bf16/fp16/fp64 与 blocksize 64..1024；统一 `optim_bits=4` 的补丁对 fp32 参数 + n%256==0 走原生 MUSA 内核（其余 dtype/非对齐/blocksize≠256/skip_zeros 走纯 torch）。专用 `Lion4bit/SGD4bit/RMSprop4bit/Adagrad4bit/AdEMAMix4bit/Muon4bit` 仍是 fp32/256/对称二阶矩（与 bnb-cpu dev17 分支一致）。
+- **统一 `optim_bits=4` 是运行时补丁**（stock bitsandbytes 0.50.2 不认识 4-bit 状态）；若已装自带 `functional.optimizer_update_4bit_blockwise` 的 bnb-cpu dev17+，`unified.install()` 自动跳过。补丁不覆盖 8bit/32bit 路径。
 - **q3bit**：3-bit 稳定、2-bit 实验性（rel_err ≈ 0.51）；`BNB_Q3BIT_CLIP` 的 `torch.quantile` 分支未在 MUSA 上测过。
 - **8bit 训练**：`Linear8bitLt` forward 已验证；`int8_double_quant` backward 数值未逐项对照（QLoRA 不用）。
 - 8bit optimizer 只实现 adam/adamw/lamb/lion；`skip_zeros=True` 不支持（会 raise）。
@@ -182,31 +207,39 @@ opt.state_bytes()      # 实际优化器状态字节数（如 AdamW4bit ≈ 1.03
 
 ```
 csrc_musa/
-  bnb_musa_kernels.mu    v0.3.0 原生 MUSA 内核源码（~31 KB，7 个 C ABI 导出）
+  bnb_musa_kernels.mu    v0.4.0 原生 MUSA 内核源码（7 个 C ABI 导出；ABI bnb_musa-native-0.4.0，二阶矩无符号码表）
   build.sh               mcc 构建脚本
 bnb_musa/
-  __init__.py            import 时 apply()；挂 q3bit / optim4bit / native；__version__="0.3.0"
+  __init__.py            import 时 apply()（含 unified optim_bits=4 补丁）；挂 q3bit / optim4bit / native；__version__="0.4.0"
   kernels.py             v0.1.0 musa 核注册（19 个）；v0.3.0 调 native.wrap_captured()
-  native.py              v0.3.0 ctypes 桥 + 原生优先 wrapper（BNB_MUSA_NATIVE 开关）
-  libbitsandbytes_musa.so  v0.3.0 预编译原生库（796,768 B）
+  native.py              v0.4.0 ctypes 桥 + 原生优先 wrapper；optimizer_available()（ABI 0.4.0 门控）、set_enabled()
+  libbitsandbytes_musa.so  v0.4.0 预编译原生库（mcc 5.2.0，ABI bnb_musa-native-0.4.0）
   q3bit.py               v0.2.0 2/3-bit 量化 + GEMM + QuantLinear3bit/LoRA（v0.3 原生分派）
   optim4bit/
-    __init__.py          导出 AdamW4bit, Lion4bit, SGD4bit, RMSprop4bit, Adagrad4bit, AdEMAMix4bit, Muon4bit
-    adamw4bit.py         AdamW4bit + _qmap_dev/_pack4/_unpack4 等（device-aware）
+    __init__.py          导出 AdamW4bit, Lion4bit, SGD4bit, RMSprop4bit, Adagrad4bit, AdEMAMix4bit, Muon4bit,
+                         optimizer_update_4bit_blockwise_torch, make_qmap_{signed,unsigned}, unified
+    kernels4bit.py       v0.4.0 纯 torch 通用 4-bit blockwise 更新（dev17 标量内核语义；6 个 optimizer id；unsigned v）
+    adamw4bit.py         v0.4.0 AdamW4bit（blocksize 64..1024、fp32/bf16/fp16/fp64、unsigned v、原生分派）
     blockwise4bit.py     Lion4bit/SGD4bit/RMSprop4bit/Adagrad4bit/AdEMAMix4bit
     muon4bit.py          Muon4bit + zeropower_via_newtonschulz5
+    unified.py           v0.4.0 optim_bits=4 统一 bnb.optim.* 补丁（Optimizer2State/Optimizer1State/AdEMAMix）
 pyproject.toml
 docs/
   dev18_bnb_musa.md / _EN.md                 v0.1.0 说明
   dev19_bnb_musa_v0.2.0.md / _EN.md          v0.2.0 说明（q3bit + optim4bit）
   dev20_bnb_musa_v0.3.0.md / _EN.md          v0.3.0 说明（原生 MUSA 内核）
+  musa_dev1_bnb_musa_v0.4.0.md / _EN.md      v0.4.0（MUSA dev1）说明：dev17 4-bit 优化器迁移
 tests/
   test_bnb_musa_{2..6}.py                     v0.1.0 测试脚本
   test_q3bit_musa.py, test_optim4bit_musa.py  v0.2.0 测试脚本
   bench_native_musa.py, compare_native_results.py, test_optim4bit_native.py   v0.3.0 原生对拍/bench
+  test_v040_musa.py                           v0.4.0 MUSA 实机测试（矩阵/统一家族/原生 vs torch/速度）
+  cpu_selftest_v040.py                        v0.4.0 CPU 自测（无需 MUSA、无需 dev17 参考）
+  cpu_parity_v040.py                          v0.4.0 CPU 对拍（子进程加载 bnb-cpu dev17 原生内核）
 results/
   bnb_musa_test{2..6}.out                     v0.1.0 原始输出
   bnb_musa_v020_q3bit_test.out, bnb_musa_v020_optim4bit_test.out   v0.2.0 原始输出
   bnb_musa_v030_native_compare.txt, bnb_musa_v030_optim_{torch,native}.log, bnb_musa_v030_bench_native.log  v0.3.0 原始输出
+  bnb_musa_v040_musa_test.out, bnb_musa_v040_native_build.log      v0.4.0 原始输出
 docs/dev20_bnb_musa_v0.3.0.md / _EN.md   v0.3.0 原生内核说明（原理/实测/限制）
 ```

@@ -20,6 +20,8 @@ import torch
 
 __all__ = [
     "available",
+    "optimizer_available",
+    "set_enabled",
     "status",
     "abi_version",
     "quantize_4bit_native",
@@ -111,6 +113,35 @@ def _load():
 def available() -> bool:
     """True when native MUSA kernels are enabled and loaded."""
     return _load() is not None
+
+
+def set_enabled(flag: bool) -> None:
+    """Enable/disable native kernels at runtime and reset the load cache (for A/B tests)."""
+    global _ENABLED, _TRIED, _LIB, _LIB_PATH, _LOAD_ERROR
+    _ENABLED = bool(flag)
+    _TRIED = False
+    _LIB = None
+    _LIB_PATH = None
+    _LOAD_ERROR = None
+
+
+_OPTIMIZER_ABI = "bnb_musa-native-0.4.0"
+
+
+def optimizer_available() -> bool:
+    """True when the loaded native library speaks the v0.4.0 4-bit optimizer ABI.
+
+    v0.3.0 libraries hard-code the old *symmetric* map for the second moment; the
+    v0.4.0 optimizers use the unsigned 16-level map (bnb-cpu dev17 semantics), so an
+    older library must fall back to the pure-torch path.
+    """
+    lib = _load()
+    if lib is None:
+        return False
+    try:
+        return lib.bnb_musa_abi_version().decode("utf-8", "replace") == _OPTIMIZER_ABI
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def status() -> dict:
@@ -293,7 +324,7 @@ def optimizer_update_4bit_blockwise_native(opt_id, g, p, state1, state2, absmax1
                                            n, b1, b2, b3, alpha, eps, step, lr, wd):
     """In-place 4-bit blockwise optimizer step on MUSA. n must be a multiple of 256."""
     lib = _load()
-    if lib is None or not g.is_musa or not p.is_musa:
+    if lib is None or not optimizer_available() or not g.is_musa or not p.is_musa:
         return False
     if state1 is None or absmax1 is None:
         return False

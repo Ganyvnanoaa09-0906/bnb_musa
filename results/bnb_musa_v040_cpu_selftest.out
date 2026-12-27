@@ -1,0 +1,30 @@
+[W1227 23:41:21.465783144 OperatorEntry.cpp:208] Warning: Warning only once for all operators,  other operators may also be overridden.
+  Overriding a previously registered kernel for the same operator and the same dispatch key
+  operator: aten::multinomial(Tensor self, SymInt num_samples, bool replacement=False, *, Generator? generator=None) -> Tensor
+    registered at /data/gh/git/pytorch/build/aten/src/ATen/RegisterSchema.cpp:6
+  dispatch key: PrivateUse1
+  previous kernel: registered at /data/gh/git/pytorch/aten/src/ATen/VmapModeRegistrations.cpp:36
+       new kernel: registered at /usr/local/lib/python3.10/dist-packages/torchada/csrc/musa_ops.mu:355 (function operator())
+2026-12-27 23:41:21 | _patch | 140309923992768 | INFO : MUSA out_dtype backport armed for torch.mm, torch.bmm (probe deferred to the first out_dtype call)
+2026-12-27 23:41:21 | _patch | 140309923992768 | INFO : TORCHADA_TRANSFORMER_ENGINE_FA2: Transformer Engine's attention backend now sees the CUDA-equivalent compute capability
+2026-12-27 23:41:21 | ops | 140309923992768 | WARNING : Failed to load CPU gemm_4bit_forward from kernels-community: No module named 'kernels'. Please make sure you already `pip install kernels` and the kernels >= 0.11.1
+[PASS] AdamW4bit blocksize x dtype matrix (n=4096; non-aligned 300/1000/4097)
+[PASS] unified Adam            n=8195 state1=(4098,)
+[PASS] unified AdamW           n=8195 state1=(4098,)
+[PASS] unified LAMB            n=8195 state1=(4098,)
+[PASS] unified Lion            n=8195 state1=(4098,)
+[PASS] unified RMSprop         n=8195 state1=(4098,)
+[PASS] unified Adagrad         n=8195 state1=(4098,)
+[PASS] unified LARS            n=8195 state1=(4098,)
+[PASS] unified SGD             n=8195 state1=(4098,)
+[PASS] unified AdEMAMix        n=8195 state1=(8196,)
+[PASS] unified AdEMAMix(sched) n=8195 state1=(8196,)
+[PASS] AdamW(optim_bits=4) == AdamW4bit (1.03125 B/param)
+[PASS] min_8bit_size fp32 fallback; optim_bits=8 / 32 untouched
+[PASS] SGD skip_zeros: zero-grad elements untouched
+[PASS] Lion skip_zeros: zero-grad elements untouched
+[PASS] Adam(2-state) skip_zeros matches kernel (2-state path ignores it)
+[PASS] non-finite grads (2-state): p kept, those state lanes zeroed
+[PASS] install() idempotent; uninstall() restores stock (raises NotImplementedError); re-install works
+======================================================================
+CPU SELFTEST v0.4.0 PASSED

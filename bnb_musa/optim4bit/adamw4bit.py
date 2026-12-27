@@ -1,44 +1,45 @@
-"""AdamW4bit — 4-bit blockwise AdamW (MUSA port of the bitsandbytes-CPU fork's optim/adamw4bit.py).
+# -*- coding: utf-8 -*-
+"""AdamW4bit — 4-bit blockwise AdamW (MUSA port of bitsandbytes-CPU ``optim/adamw4bit.py``).
 
-Ported to bnb_musa: no CPU native library exists on MUSA, so the pure-torch path is always
-used (``_FORCED_OFF = True``).  All state tensors and padded tensors are allocated on the
-parameter's device and the code-map lookup is done on that device, so it runs on ``musa``.
+Synced to the bnb-cpu dev17 semantics (2026-12-25, commits 0bed1816 / 493ea459 /
+0e753d4c / a5fa2f90):
 
-Original notes
---------------
-The dev2 release shipped this optimizer, but the kernel was dropped when the repository
-vendored upstream bitsandbytes 0.50.2 (dev4) while the README/CLI kept documenting it.
-This module restores the Python API and the scalar C kernel (``csrc/cpu_ops.cpp``,
-``coptimizer_update_4bit_blockwise_cpu``); it falls back to a pure-torch implementation
-when the loaded native library does not export that symbol (the Windows wheel).
+  * configurable ``blocksize`` in (64, 128, 256, 512, 1024) — default 256
+  * params may be float32 / bfloat16 / float16 / float64 (grad dtype must match);
+    arithmetic is done in fp32 and the result is stored back in the param dtype
+  * first moment m uses the 16-level symmetric map (code * 2/15 - 1);
+    second moment v >= 0 uses the 16-level *unsigned* map (code * 1/15) — full resolution
+    on [0, 1] instead of 8 positive levels
+  * state: state1/state2 = ceil(n/2) uint8 nibbles (high nibble = even index),
+    absmax1/absmax2 = ceil(n/blocksize) fp32 -> ~1.03 B/param for blocksize 256
 
-State cost: two 4-bit codes per byte for m and v plus one fp32 absmax per 256 elements
-=> ~1.03 bytes/param instead of 8 for fp32 AdamW (~7.8x less). The scalar kernel is
-~4x slower than the AVX2 8-bit kernel per element; the optimizer is a small fraction of
-a CPU training step, so this trades speed for memory. (The dev2 AVX2 path for 4-bit was
-known to produce wrong codes and stays disabled; only the verified scalar path runs.)
+MUSA notes
+----------
+No CPU native library exists on MUSA, so the pure-torch path (kernels4bit.py) always runs.
+All state / temporary tensors are allocated on the parameter's device and the code tables
+are cached per device, so it works on ``musa`` as well as ``cpu``.
 
-Storage contract (must match csrc): state1/state2 are ceil(n/2) uint8 each, two 4-bit
-codes per byte, HIGH nibble = even index; absmax1/absmax2 have ceil(n/256) fp32 each;
-qmap is a 256-entry float table of which only the first 16 codes are used
-(qmap[c] = c*2/15 - 1, i.e. 16 symmetric linear levels; code 8 is the closest to zero).
+Native dispatch: the MUSA kernel updated in v0.4.0 (``csrc_musa/bnb_musa_kernels.mu``,
+ABI ``bnb_musa-native-0.4.0``) uses the unsigned v map as well, so on MUSA / fp32 /
+blocksize 256 / n % 256 == 0 the step runs in the native kernel; every other case (and a
+stale v0.3.0 .so, whose ABI is rejected) falls back to the pure-torch path above.
 """
-# 平台注记（2026-11-18 实测，见报告 A.17.3）：
-#   缺 `coptimizer_update_4bit_blockwise_cpu` 的构建（如 PyPI 0.50.2.dev0 的 Windows wheel）
-#   会回退到 torch 路径（~4 GB/s），比 8-bit 的 AVX2 内核（~10.9 GB/s）慢 1.6–2.4×（256M 时 6×）。
-#   注意这**不是"Windows 不支持"**：本地构建与 dist_windows/dev9+ 都有该符号，问题在发布版落后。
-#   ⇒ 4-bit 在旧 wheel 上只有内存收益（1.03 B/param），速度是负的。
-
 from __future__ import annotations
 
-import ctypes
 import os
 
 import torch
 
-__all__ = ["AdamW4bit", "native_available", "BLOCKSIZE"]
+from .kernels4bit import (
+    BLOCKSIZE,
+    BLOCK_SIZES,
+    make_qmap_signed,
+    make_qmap_unsigned,
+    optimizer_update_4bit_blockwise_torch,
+)
 
-BLOCKSIZE = 256          # must equal kOptBlockSize in csrc/cpu_ops.cpp
+__all__ = ["AdamW4bit", "native_available", "BLOCKSIZE", "BLOCK_SIZES"]
+
 OPT_ADAM = 0
 
 _NATIVE = None
@@ -48,7 +49,7 @@ _FORCED_OFF = True
 
 
 def _native():
-    """Return (lib) if it exports coptimizer_update_4bit_blockwise_cpu, else None."""
+    """API compat: returns None on MUSA (no CPU native library), like before."""
     global _NATIVE, _NATIVE_TRIED
     if _FORCED_OFF:
         return None
@@ -57,25 +58,7 @@ def _native():
     _NATIVE_TRIED = True
     if os.environ.get("BNB_ADAMW4BIT_FORCE_TORCH", "").strip() in ("1", "true", "yes"):
         return None
-    try:
-        from ..gdn_cpu import load_native
-
-        lib = load_native()
-        lib.coptimizer_update_4bit_blockwise_cpu
-    except Exception:  # noqa: BLE001 - no native library is a supported configuration
-        return None
-    _F = ctypes.c_float
-    _U8P = ctypes.POINTER(ctypes.c_ubyte)
-    _FP = ctypes.POINTER(_F)
-    fn = lib.coptimizer_update_4bit_blockwise_cpu
-    fn.restype = None
-    fn.argtypes = [
-        ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, _U8P, _U8P,
-        _F, _F, _F, _F, _F, ctypes.c_int, _F, _FP, _FP, _FP, _FP,
-        _F, _F, ctypes.c_int, ctypes.c_longlong, ctypes.c_int,
-    ]
-    _NATIVE = lib
-    return _NATIVE
+    return None
 
 
 def native_available() -> bool:
@@ -83,7 +66,7 @@ def native_available() -> bool:
 
 
 def _set_force_torch(flag: bool) -> None:
-    """Testing hook: force the pure-torch implementation."""
+    """Testing hook kept for API compatibility (the MUSA port is always pure torch)."""
     global _FORCED_OFF, _NATIVE_TRIED, _NATIVE
     _FORCED_OFF = bool(flag)
     _NATIVE_TRIED = False
@@ -91,16 +74,16 @@ def _set_force_torch(flag: bool) -> None:
 
 
 def _qmap() -> torch.Tensor:
-    q = torch.empty(256, dtype=torch.float32)
-    for i in range(256):
-        q[i] = (i & 0x0F) * (2.0 / 15.0) - 1.0
-    return q
+    return make_qmap_signed()
 
 
 _QMAP = _qmap()
+# v >= 0: 16-level unsigned map, code c -> c * float32(1/15) (matching bnb-cpu dev17)
+_QMAP2 = make_qmap_unsigned()
 
-# bnb_musa: per-device copies of the 256-entry code table (MUSA tensors need a MUSA table).
+# bnb_musa: per-device copies of the 256-entry code tables (MUSA tensors need MUSA tables).
 _QMAP_DEV = {}
+_QMAP2_DEV = {}
 
 
 def _qmap_dev(device):
@@ -109,6 +92,15 @@ def _qmap_dev(device):
     if q is None:
         q = _QMAP.to(device)
         _QMAP_DEV[key] = q
+    return q
+
+
+def _qmap2_dev(device):
+    key = str(device)
+    q = _QMAP2_DEV.get(key)
+    if q is None:
+        q = _QMAP2.to(device)
+        _QMAP2_DEV[key] = q
     return q
 
 
@@ -132,10 +124,13 @@ def _pack4(codes: torch.Tensor) -> torch.Tensor:
 
 
 def _fallback_step(opt: "AdamW4bit", group: dict, p: torch.Tensor) -> None:
-    """Pure-torch equivalent of the scalar C kernel (same arithmetic, same packing)."""
-    g = p.grad
+    """Pure-torch AdamW4bit step — delegates to the generic 4-bit kernel.
+
+    Same arithmetic / packing as bnb-cpu dev17 and its C kernel (unsigned v map).
+    """
+    BS = opt.blocksize
     n = p.numel()
-    blocks = (n + BLOCKSIZE - 1) // BLOCKSIZE
+    blocks = (n + BS - 1) // BS
     st = opt.state[p]
     if "state1" not in st:
         st["state1"] = torch.zeros((n + 1) // 2, dtype=torch.uint8, device=p.device)
@@ -144,101 +139,62 @@ def _fallback_step(opt: "AdamW4bit", group: dict, p: torch.Tensor) -> None:
         st["absmax2"] = torch.zeros(blocks, dtype=torch.float32, device=p.device)
         st["step"] = 0
     st["step"] += 1
-    step = st["step"]
     beta1, beta2 = group["betas"]
-    eps, lr, wd = group["eps"], group["lr"], group["weight_decay"]
-    pad = blocks * BLOCKSIZE - n
-    gf = g.detach().float().reshape(-1)
-    pf = p.detach().float().reshape(-1)
-    if pad:
-        gf = torch.cat([gf, torch.zeros(pad, device=p.device)])
-        pf = torch.cat([pf, torch.zeros(pad, device=p.device)])
-    qmap = _qmap_dev(p.device)
-    s1 = qmap[_unpack4(st["state1"], n)].to(torch.float32)
-    s2 = qmap[_unpack4(st["state2"], n)].to(torch.float32)
-    am1 = st["absmax1"].repeat_interleave(BLOCKSIZE)[:n]
-    am2 = st["absmax2"].repeat_interleave(BLOCKSIZE)[:n]
-    if pad:
-        s1 = torch.cat([s1, torch.zeros(pad, device=p.device)])
-        s2 = torch.cat([s2, torch.zeros(pad, device=p.device)])
-        am1 = torch.cat([am1, torch.zeros(pad, device=p.device)])
-        am2 = torch.cat([am2, torch.zeros(pad, device=p.device)])
-    s1 = (s1 * am1).view(blocks, BLOCKSIZE)
-    s2 = (s2 * am2).view(blocks, BLOCKSIZE)
-    gv = gf.view(blocks, BLOCKSIZE)
-    pv = pf.view(blocks, BLOCKSIZE)
-    s2 = s2 * beta2 + (1.0 - beta2) * gv * gv
-    s1 = s1 * beta1 + (1.0 - beta1) * gv
-    c1 = 1.0 - beta1 ** step
-    c2 = (1.0 - beta2 ** step) ** 0.5
-    step_size = -lr * c2 / c1
-    pn = pv + step_size * s1 / (torch.sqrt(s2) + c2 * eps)
-    if wd > 0:
-        pn = pn * (1.0 - lr * wd)
-    # new block absmax + requantise (zero block -> code 8, exactly like the kernel)
-    n1 = s1.abs().amax(dim=1)
-    n2 = s2.abs().amax(dim=1)
-    inv1 = torch.where(n1 > 0, 1.0 / n1, torch.zeros_like(n1))
-    inv2 = torch.where(n2 > 0, 1.0 / n2, torch.zeros_like(n2))
-    code1 = torch.round((s1 * inv1[:, None] + 1.0) * 7.5).clamp(0, 15)
-    code2 = torch.round((s2 * inv2[:, None] + 1.0) * 7.5).clamp(0, 15)
-    zero1 = (n1 == 0)[:, None]
-    zero2 = (n2 == 0)[:, None]
-    code1 = torch.where(zero1, torch.full_like(code1, 8), code1)
-    code2 = torch.where(zero2, torch.full_like(code2, 8), code2)
-    st["absmax1"] = n1.to(torch.float32)
-    st["absmax2"] = n2.to(torch.float32)
-    st["state1"] = _pack4(code1.reshape(-1).to(torch.uint8))
-    st["state2"] = _pack4(code2.reshape(-1).to(torch.uint8))
-    with torch.no_grad():
-        p.copy_(pn.reshape(-1)[:n].reshape(p.shape).to(p.dtype))
+    optimizer_update_4bit_blockwise_torch(
+        "adam", p.grad, p, st["state1"], st["state2"],
+        float(beta1), float(beta2), 0.0, 0.0, float(group["eps"]), int(st["step"]),
+        float(group["lr"]), _qmap_dev(p.device), _qmap2_dev(p.device),
+        st["absmax1"], st["absmax2"], float(group["weight_decay"]), 1.0, False,
+        blocksize=BS,
+    )
 
 
-def _musa_try(opt, group, p) -> bool:
-    """v0.3.0: native MUSA AdamW4bit step (pure-torch _fallback_step otherwise)."""
+def _musa_try(opt, group, p):
+    """v0.4.0: native MUSA AdamW4bit step (needs ABI 0.4.0, fp32, blocksize 256, n % 256 == 0)."""
     from .. import native as _mn
 
-    if not _mn.available() or not p.is_musa or p.dtype != torch.float32:
+    if not _mn.optimizer_available() or not getattr(p, "is_musa", False) or p.dtype != torch.float32:
+        return False
+    if opt.blocksize != BLOCKSIZE:
         return False
     n = p.numel()
     if n == 0 or (n & 255) != 0:
         return False
     g = p.grad
-    if g is None or not g.is_contiguous():
+    if g is None or g.dtype != torch.float32 or not g.is_contiguous() or not p.is_contiguous():
         return False
     st = opt.state[p]
-    blocks = n >> 8
-    half = n >> 1
     if "state1" not in st:
-        st["state1"] = torch.zeros(half, dtype=torch.uint8, device=p.device)
-        st["state2"] = torch.zeros(half, dtype=torch.uint8, device=p.device)
-        st["absmax1"] = torch.zeros(blocks, dtype=torch.float32, device=p.device)
-        st["absmax2"] = torch.zeros(blocks, dtype=torch.float32, device=p.device)
+        st["state1"] = torch.zeros(n >> 1, dtype=torch.uint8, device=p.device)
+        st["state2"] = torch.zeros(n >> 1, dtype=torch.uint8, device=p.device)
+        st["absmax1"] = torch.zeros(n >> 8, dtype=torch.float32, device=p.device)
+        st["absmax2"] = torch.zeros(n >> 8, dtype=torch.float32, device=p.device)
         st["step"] = 0
-    st["step"] += 1
     b1, b2 = group["betas"]
     ok = _mn.optimizer_update_4bit_blockwise_native(
-        0, g, p, st["state1"], st["state2"], st["absmax1"], st["absmax2"],
-        n, float(b1), float(b2), 0.0, 0.0, float(group["eps"]), st["step"],
+        OPT_ADAM, g, p, st["state1"], st["state2"], st["absmax1"], st["absmax2"], n,
+        float(b1), float(b2), 0.0, 0.0, float(group["eps"]), int(st["step"]) + 1,
         float(group["lr"]), float(group["weight_decay"]))
-    if not ok:
-        st["step"] -= 1
+    if ok:
+        st["step"] += 1
     return bool(ok)
 
 
 class AdamW4bit(torch.optim.Optimizer):
-    """CPU 4-bit blockwise AdamW; drop-in for ``torch.optim.AdamW`` on fp32 params.
+    """4-bit blockwise AdamW; drop-in for ``torch.optim.AdamW`` on fp32/bf16/fp16/fp64 params.
 
-    >>> opt = AdamW4bit(model.parameters(), lr=1e-4, weight_decay=0.01)
+    >>> opt = AdamW4bit(model.parameters(), lr=1e-4, weight_decay=0.01, blocksize=256)
     """
 
     def __init__(self, params, lr=1e-3, betas=(0.9, 0.999), eps=1e-8,
                  weight_decay=0.0, blocksize=BLOCKSIZE):
-        if blocksize != BLOCKSIZE:
-            raise ValueError("blocksize must be %d (compiled into cpu_ops.cpp)" % BLOCKSIZE)
+        if blocksize not in BLOCK_SIZES:
+            raise ValueError("blocksize must be one of %s, got %r" % (BLOCK_SIZES, blocksize))
         super().__init__(params, dict(lr=lr, betas=betas, eps=eps,
                                       weight_decay=weight_decay))
+        self.blocksize = blocksize
         self._qmap = _QMAP.clone()
+        self._qmap2 = _QMAP2.clone()
 
     @torch.no_grad()
     def step(self, closure=None):
@@ -246,47 +202,22 @@ class AdamW4bit(torch.optim.Optimizer):
         if closure is not None:
             with torch.enable_grad():
                 loss = closure()
-        lib = _native()
         for group in self.param_groups:
             for p in group["params"]:
-                if p.grad is None:
+                g = p.grad
+                if g is None:
                     continue
-                if p.dtype != torch.float32:
-                    raise TypeError("AdamW4bit supports fp32 params only; got %s" % p.dtype)
+                if p.dtype not in (torch.float32, torch.bfloat16, torch.float16, torch.float64):
+                    raise TypeError("AdamW4bit supports fp32/bf16/fp16/fp64 params; got %s" % p.dtype)
+                if g.dtype != p.dtype:
+                    raise TypeError("AdamW4bit: grad dtype %s != param dtype %s" % (g.dtype, p.dtype))
                 if not p.is_contiguous():
                     p.data = p.data.contiguous()
-                g = p.grad
                 if not g.is_contiguous():
-                    g = g.contiguous()
-                if lib is None:
-                    if _musa_try(self, group, p):
-                        continue
-                    _fallback_step(self, group, p)
+                    p.grad = g.contiguous()
+                if _musa_try(self, group, p):
                     continue
-                n = p.numel()
-                blocks = (n + BLOCKSIZE - 1) // BLOCKSIZE
-                st = self.state[p]
-                if "state1" not in st:
-                    st["state1"] = torch.zeros((n + 1) // 2, dtype=torch.uint8, device=p.device)
-                    st["state2"] = torch.zeros((n + 1) // 2, dtype=torch.uint8, device=p.device)
-                    st["absmax1"] = torch.zeros(blocks, dtype=torch.float32, device=p.device)
-                    st["absmax2"] = torch.zeros(blocks, dtype=torch.float32, device=p.device)
-                    st["step"] = 0
-                st["step"] += 1
-                b1, b2 = group["betas"]
-                lib.coptimizer_update_4bit_blockwise_cpu(
-                    OPT_ADAM,
-                    g.data_ptr(), p.data_ptr(),
-                    ctypes.cast(st["state1"].data_ptr(), ctypes.POINTER(ctypes.c_ubyte)),
-                    ctypes.cast(st["state2"].data_ptr(), ctypes.POINTER(ctypes.c_ubyte)),
-                    b1, b2, 0.0, 0.0, group["eps"],
-                    st["step"], group["lr"],
-                    ctypes.cast(self._qmap.data_ptr(), ctypes.POINTER(ctypes.c_float)),
-                    ctypes.cast(self._qmap.data_ptr(), ctypes.POINTER(ctypes.c_float)),
-                    ctypes.cast(st["absmax1"].data_ptr(), ctypes.POINTER(ctypes.c_float)),
-                    ctypes.cast(st["absmax2"].data_ptr(), ctypes.POINTER(ctypes.c_float)),
-                    group["weight_decay"], 1.0, 0, n, 0,
-                )
+                _fallback_step(self, group, p)
         return loss
 
     def state_bytes(self) -> int:

@@ -1,0 +1,11 @@
+[build] wrote /root/bnb_musa_v040/csrc_musa/../bnb_musa/libbitsandbytes_musa.so
+-rwxr-xr-x 1 root root 796768 Dec 27 23:41 /root/bnb_musa_v040/csrc_musa/../bnb_musa/libbitsandbytes_musa.so
+[build] exported symbols:
+0000000000002310 T bnb_musa_abi_version
+0000000000002eb0 T bnb_musa_dequantize_3bit
+0000000000002670 T bnb_musa_dequantize_4bit
+0000000000003270 T bnb_musa_gemm_3bit
+0000000000003680 T bnb_musa_gemm_3bit_transposed
+0000000000002a40 T bnb_musa_gemm_4bit
+0000000000003a90 T bnb_musa_optimizer_update_4bit_blockwise
+0000000000002320 T bnb_musa_quantize_4bit

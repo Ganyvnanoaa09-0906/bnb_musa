@@ -394,7 +394,10 @@ __global__ void gemm_3bit_t_kernel(const AT* __restrict__ A, const unsigned char
 // 256 threads handles one 256-element block.  State contract (same as the torch
 // fallback in bnb_musa/optim4bit/*.py):
 //   state : ceil(n/2) uint8 per state (high nibble = even index), absmax: blocks fp32
-//   qmap  : value(code) = code*2/15 - 1  (16 symmetric levels, code 8 == 0)
+//   qmap  : first moment m / slow EMA s3 -> value(code) = code*2/15 - 1  (16 symmetric
+//           levels, code 8 == 0)
+//           second moment v >= 0 -> value(code) = code/15  (16 *unsigned* levels, code 0 == 0;
+//           bnb-cpu dev17 semantics, v0.4.0)
 //   AdEMAMix: state1 = [s1 half | s3 half], absmax1 = [am1 blocks | am3 blocks]
 // ---------------------------------------------------------------------------
 #define OPT_MUSA_BS 256
@@ -418,6 +421,23 @@ __device__ __forceinline__ unsigned char q4_requant_code(float v, float am) {
     float x = (v / am + 1.0f) * 7.5f;
     int c = (int)rintf(x);
     c = (c < 0) ? 0 : ((c > 15) ? 15 : c);
+    return (unsigned char)c;
+}
+
+// v >= 0: unsigned 16-level map (code c -> c/15), full resolution on [0, 1].
+__device__ __forceinline__ float qmap4_u_val(int c) { return (float)c * (1.0f / 15.0f); }
+
+__device__ __forceinline__ float q4_deq_v_elem(const unsigned char* state, const float* absmax, int e, int b) {
+    unsigned char byte = state[e >> 1];
+    int q = (e & 1) ? (int)(byte & 0x0F) : (int)(byte >> 4);
+    return qmap4_u_val(q) * absmax[b];
+}
+
+__device__ __forceinline__ unsigned char q4_requant_code_u(float v, float am) {
+    if (!(am > 0.0f)) return (unsigned char)0;   // zero block -> code 0 (value 0)
+    float x = v / am * 15.0f;
+    int c = (int)rintf(x);
+    c = (c < 1) ? 1 : ((c > 15) ? 15 : c);      // non-zero blocks never store 0
     return (unsigned char)c;
 }
 
@@ -452,7 +472,7 @@ __global__ void optimizer_update_4bit_blockwise_kernel(
 
     if (opt_id == OPT_ADAM) {
         float m = q4_deq_elem(state1, absmax1, e, b);
-        float v = q4_deq_elem(state2, absmax2, e, b);
+        float v = q4_deq_v_elem(state2, absmax2, e, b);
         m = m * b1 + (1.0f - b1) * g0;
         v = v * b2 + (1.0f - b2) * g0 * g0;
         float c1 = 1.0f - powf(b1, (float)step);
@@ -464,7 +484,7 @@ __global__ void optimizer_update_4bit_blockwise_kernel(
         float am1 = block_absmax(m, red, tid);
         sc1[tid] = q4_requant_code(m, am1);
         float am2 = block_absmax(v, red, tid);
-        sc2[tid] = q4_requant_code(v, am2);
+        sc2[tid] = q4_requant_code_u(v, am2);
         __syncthreads();
         if (tid < 128) {
             state1[(b << 7) + tid] = (unsigned char)(((int)sc1[2 * tid] << 4) | (int)sc1[2 * tid + 1]);
@@ -477,7 +497,7 @@ __global__ void optimizer_update_4bit_blockwise_kernel(
     if (opt_id == OPT_ADEMAMIX) {
         float m = q4_deq_elem(state1, absmax1, e, b);
         float s3 = q4_deq_elem(state1 + half, absmax1 + blocks, e, b);
-        float v = q4_deq_elem(state2, absmax2, e, b);
+        float v = q4_deq_v_elem(state2, absmax2, e, b);
         v = v * b2 + (1.0f - b2) * g0 * g0;
         m = m * b1 + (1.0f - b1) * g0;
         s3 = s3 * b3 + (1.0f - b3) * g0;
@@ -491,7 +511,7 @@ __global__ void optimizer_update_4bit_blockwise_kernel(
         float am3 = block_absmax(s3, red, tid);
         sc3[tid] = q4_requant_code(s3, am3);
         float am2 = block_absmax(v, red, tid);
-        sc2[tid] = q4_requant_code(v, am2);
+        sc2[tid] = q4_requant_code_u(v, am2);
         __syncthreads();
         if (tid < 128) {
             state1[(b << 7) + tid] = (unsigned char)(((int)sc1[2 * tid] << 4) | (int)sc1[2 * tid + 1]);
@@ -599,7 +619,7 @@ static int launch_gemm_3bit_t(const void* A, const unsigned char* W, const float
 
 extern "C" {
 
-const char* bnb_musa_abi_version(void) { return "bnb_musa-native-0.3.0"; }
+const char* bnb_musa_abi_version(void) { return "bnb_musa-native-0.4.0"; }
 
 int bnb_musa_quantize_4bit(const void* A, long long n, int blocksize, int quant_type, int in_dtype,
                            void* out_packed, float* out_absmax, void* stream) {

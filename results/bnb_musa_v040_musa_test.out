@@ -1,0 +1,43 @@
+[W1227 23:41:10.123706545 OperatorEntry.cpp:208] Warning: Warning only once for all operators,  other operators may also be overridden.
+  Overriding a previously registered kernel for the same operator and the same dispatch key
+  operator: aten::multinomial(Tensor self, SymInt num_samples, bool replacement=False, *, Generator? generator=None) -> Tensor
+    registered at /data/gh/git/pytorch/build/aten/src/ATen/RegisterSchema.cpp:6
+  dispatch key: PrivateUse1
+  previous kernel: registered at /data/gh/git/pytorch/aten/src/ATen/VmapModeRegistrations.cpp:36
+       new kernel: registered at /usr/local/lib/python3.10/dist-packages/torchada/csrc/musa_ops.mu:355 (function operator())
+2026-12-27 23:41:11 | _patch | 139853319697600 | INFO : MUSA out_dtype backport armed for torch.mm, torch.bmm (probe deferred to the first out_dtype call)
+2026-12-27 23:41:11 | _patch | 139853319697600 | INFO : TORCHADA_TRANSFORMER_ENGINE_FA2: Transformer Engine's attention backend now sees the CUDA-equivalent compute capability
+2026-12-27 23:41:11 | ops | 139853319697600 | WARNING : Failed to load CPU gemm_4bit_forward from kernels-community: No module named 'kernels'. Please make sure you already `pip install kernels` and the kernels >= 0.11.1
+bnb_musa 0.4.0 | torch 2.11.0.post1 | device MTT S4000
+[info] native status: {'enabled': True, 'loaded': True, 'path': '/root/bnb_musa_v040/bnb_musa/libbitsandbytes_musa.so', 'abi': 'bnb_musa-native-0.4.0', 'error': None}
+[PASS] native library loaded, ABI bnb_musa-native-0.4.0
+[PASS] AdamW4bit blocksize x dtype matrix on musa (BLOCK_SIZES x fp32/bf16/fp16/fp64)
+[PASS] AdamW4bit non-aligned n=1000 / 4097 on musa (torch fallback)
+   state1: 0 differing nibbles, max code delta 0
+   state2: 0 differing nibbles, max code delta 0
+   absmax1: max rel diff 1.29e-07
+   absmax2: max rel diff 1.33e-07
+   p: max rel diff 9.2e-06, max abs diff 2.38e-07
+[PASS] native AdamW4bit (unsigned-v kernel) ~= pure-torch path on musa
+[PASS] unified Adam            on musa, state=(4096,), 1.031 B/param
+[PASS] unified AdamW           on musa, state=(4096,), 1.031 B/param
+[PASS] unified LAMB            on musa, state=(4096,), 1.031 B/param
+[PASS] unified Lion            on musa, state=(4096,), 0.516 B/param
+[PASS] unified RMSprop         on musa, state=(4096,), 0.516 B/param
+[PASS] unified Adagrad         on musa, state=(4096,), 0.516 B/param
+[PASS] unified LARS            on musa, state=(4096,), 0.516 B/param
+[PASS] unified SGD             on musa, state=(4096,), 0.516 B/param
+[PASS] unified AdEMAMix        on musa, state=(8192,), 1.547 B/param
+[PASS] unified AdEMAMix(sched) on musa, state=(8192,), 1.547 B/param
+[PASS] AdamW(optim_bits=4) == AdamW4bit on musa (bit-identical, 1.03125 B/param)
+[PASS] unified AdamW    native ~= torch on musa (max p diff 2.38e-07)
+[PASS] unified Adam     native ~= torch on musa (max p diff 2.38e-07)
+[PASS] unified SGD      native ~= torch on musa (max p diff 4.77e-07)
+[PASS] unified Lion     native ~= torch on musa (max p diff 0)
+[PASS] unified RMSprop  native ~= torch on musa (max p diff 2.38e-07)
+[PASS] unified Adagrad  native ~= torch on musa (max p diff 1.19e-07)
+[PASS] unified AdEMAMix native ~= torch on musa (max p diff 1.19e-07)
+[PASS] min_8bit_size fallback, bf16/non-256 torch fallback, optim_bits=8 untouched on musa
+[speed] AdamW4bit n=1048576: native 0.456 ms/step, torch 1.670 ms/step, speedup 3.66x
+======================================================================
+MUSA v0.4.0 TESTS PASSED

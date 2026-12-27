@@ -17,8 +17,10 @@ packing / block-256 absmax contract as ``AdamW4bit``:
   * two-state (ademamix): state1 n bytes (s1 half | s3 half) + state2 ceil(n/2) uint8
                           + absmax1 2*blocks fp32 + absmax2 blocks fp32
 
-Precision contract (same as AdamW4bit): fp32 params only; 16 symmetric linear levels
-(code 8 is exact zero for an all-zero block); every 256 elements one fp32 absmax.
+Precision contract of this module (unchanged from the fork's dev15/dev16 code): fp32
+params only; 16 symmetric linear levels (code 8 for an all-zero block); every 256 elements
+one fp32 absmax.  (AdamW4bit lives in adamw4bit.py and follows the fork's dev17 contract:
+fp32/bf16/fp16/fp64, blocksize 64..1024, unsigned second-moment map.)
 Each class falls back to a pure-torch equivalent when the native symbol is missing.
 """
 from __future__ import annotations

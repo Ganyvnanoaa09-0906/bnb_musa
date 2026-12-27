@@ -13,6 +13,12 @@
     from bnb_musa.optim4bit import (AdamW4bit, Lion4bit, SGD4bit, RMSprop4bit,
                                     Adagrad4bit, AdEMAMix4bit, Muon4bit)
 
+    # v0.4.0: dev17 4-bit optimizer upgrades on the unified classes — optim_bits=4 works
+    # on the stock bnb.optim.* classes (Adam, AdamW, LAMB, SGD, LARS, Lion, RMSprop,
+    # Adagrad, AdEMAMix) with 4-bit blockwise state; AdamW4bit gains blocksize 64..1024,
+    # fp32/bf16/fp16/fp64 params and the unsigned 16-level second-moment map.
+    bnb.optim.AdamW(model.parameters(), optim_bits=4)   # ~1.03 B/param state
+
 原理：
   · torch_musa 的 device type 是 "musa"；bnb 没注册这个设备的 kernel，
     调用会落到 CPU 后端（libbitsandbytes_cpu.so → "not available in CPU-only version"）。
@@ -21,7 +27,7 @@
 """
 from __future__ import annotations
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 _APPLIED = False
 _INFO = {}
@@ -48,6 +54,15 @@ def apply(verbose: bool = False):
     from .kernels import register_musa_kernels
 
     info = register_musa_kernels(verbose=verbose)
+    # v0.4.0: optim_bits=4 on the unified bnb.optim.* classes (pure-torch runtime patch;
+    # skipped automatically if the installed bitsandbytes already knows optim_bits=4)
+    try:
+        from .optim4bit.unified import install as _install_unified4bit
+
+        info["unified_optim_bits4"] = bool(_install_unified4bit())
+    except Exception as e:  # noqa: BLE001 - never break kernel registration over the patch
+        info["unified_optim_bits4"] = False
+        info["unified_optim_bits4_error"] = repr(e)
     try:
         bnb.supported_torch_devices.add("musa")
     except Exception:  # noqa: BLE001
@@ -57,6 +72,8 @@ def apply(verbose: bool = False):
     _APPLIED = True
     if verbose:
         print("[bnb_musa] 已注册 musa 核 %d 个" % info.get("n_kernels", 0))
+        print("[bnb_musa] unified bnb.optim optim_bits=4: %s" % (
+            "enabled" if info.get("unified_optim_bits4") else info.get("unified_optim_bits4_error", "not installed")))
     return _INFO
 
 
