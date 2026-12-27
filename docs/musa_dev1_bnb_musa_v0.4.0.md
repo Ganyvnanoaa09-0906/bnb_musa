@@ -29,12 +29,19 @@
 | EFST（frozen-expert + expert LoRA） | 非本次“4-bit 优化器同步”范围 |
 | 8-bit 优化器家族扩展（除 adam/adamw/lamb/lion 外）与 `skip_zeros=True` | stock bitsandbytes 0.50.2 的 MUSA 8-bit 补核未覆盖，维持 v0.3.0 现状 |
 
-## 发现一个 bnb-cpu dev17 的原生 AVX2 bug（未改 CPU 代码，仅报告）
+## 顺带修复了 bnb-cpu dev17 的原生 AVX2 AdEMAMix bug（CPU 端 commit `1543bb75`）
 
 `csrc/cpu_ops.cpp` 的 `optimizer_4bit_blockwise_avx2`（2-state 向量路径）对 **AdEMAMix** 执行的是 Adam 式
 `p + step_size * m / (sqrt(v) + c2*eps)`，**忽略了 `alpha` 和慢 EMA `s3`**（只有标量尾部的元素才走正确的
 `opt_update_p`）。实测（dev17 工作树，AdEMAMix `optim_bits=4`）：`alpha=5` 与 `alpha=0` 的三步结果**逐位相同**。
 bnb_musa 的纯 torch 与原生 MUSA 内核都实现**正确的** AdEMAMix 公式（与 dev17 标量内核 `opt_update_p` 一致）。
+
+已在 bnb-cpu dev17 分支（`perf/4bit-avx2-optimizer` commit `1543bb75`）修复：向量路径对 `optimizer_id == ademamix`
+改用标量 `opt_update_p` 公式 `p -= lr*((m/c1 + alpha*s3)/(sqrt(v)/c2 + eps))`，再按 `(1 - lr*wd)` 衰减；新增回归测试
+`scripts/test/test_optimizer_4bit_ademamix_avx2.py`（AVX2 vs 标量 `BNB_CPU_NO_AVX2=1`：alpha=5/0/2、调度、奇/小 n、bf16、
+AdamW/Lion 对拍；旧 DLL 上 5 项 FAIL，修复后全 PASS）。dev17 的 4-bit 测试套件（optim_bits / cpu / 1state / dtype / blocksize /
+foreach / ademamix_avx2）在重建后的 DLL 上全部通过。修复后本仓库的 CPU 对拍（`cpu_parity_v040.py`）里 AdEMAMix 用回
+n=4096 的完整 AVX2 路径，仍 **42/42** 通过（状态码一致）。
 
 ## 用法
 

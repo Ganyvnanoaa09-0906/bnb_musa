@@ -41,7 +41,7 @@ upgrades from the CPU-side dev17 branch.  Everything below was verified on the M
 | EFST (frozen-expert + expert LoRA) | outside this 4-bit optimizer sync |
 | more 8-bit optimizer families and `skip_zeros=True` for them | stock bnb 0.50.2 MUSA 8-bit fallback kernels still cover only adam/adamw/lamb/lion (unchanged from v0.3.0) |
 
-## A native AVX2 bug found in bnb-cpu dev17 (reported, CPU code not modified)
+## A native AVX2 AdEMAMix bug found in bnb-cpu dev17 — fixed in the CPU repo (commit `1543bb75`)
 
 The 2-state vector path `optimizer_4bit_blockwise_avx2` in `csrc/cpu_ops.cpp` computes the
 **Adam** update for **AdEMAMix** (`p + step_size * m / (sqrt(v) + c2*eps)`) and **ignores
@@ -49,6 +49,16 @@ The 2-state vector path `optimizer_4bit_blockwise_avx2` in `csrc/cpu_ops.cpp` co
 Measured on the dev17 worktree with AdEMAMix `optim_bits=4`: `alpha=5` and `alpha=0` produce
 **bit-identical** results after 3 steps.  bnb_musa's pure-torch path and the native MUSA
 kernel both implement the **correct** AdEMAMix formula (same as dev17's scalar kernel).
+
+Fixed on the bnb-cpu dev17 branch (`perf/4bit-avx2-optimizer`, commit `1543bb75`): the vector
+path now uses the scalar `opt_update_p` formula for `optimizer_id == ademamix`
+(`p -= lr*((m/c1 + alpha*s3)/(sqrt(v)/c2 + eps))`, then the `(1 - lr*wd)` decay), plus a new
+regression test `scripts/test/test_optimizer_4bit_ademamix_avx2.py` (AVX2 vs scalar with
+`BNB_CPU_NO_AVX2=1`: alpha=5/0/2, schedules, odd/small n, bf16, AdamW/Lion sanity; it fails
+5 cases on the old DLL and passes after the fix).  The dev17 4-bit suite (optim_bits / cpu /
+1state / dtype / blocksize / foreach / ademamix_avx2) passes with the rebuilt DLL.  With the
+fix, `cpu_parity_v040.py` here runs AdEMAMix on the full-size (n=4096) AVX2 path again and
+still passes 42/42 (state codes identical).
 
 ## Usage
 

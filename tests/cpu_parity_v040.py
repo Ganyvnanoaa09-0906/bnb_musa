@@ -78,10 +78,9 @@ def build_cases():
         ("Lion", {"lr": 1e-3, "weight_decay": 0.001}),
         ("RMSprop", {"lr": 1e-2, "weight_decay": 0.001, "momentum": 0.0}),
         ("Adagrad", {"lr": 1e-2, "weight_decay": 0.001}),
-        # AdEMAMix: n < 8 so the dev17 native reference runs its *scalar* kernel path
-        # (the AVX2 2-state kernel in dev17 ignores alpha/s3 for full 8-element chunks;
-        #  bnb_musa implements the documented scalar/AdEMAMix formula).
-        ("AdEMAMix", {"lr": 1e-3, "weight_decay": 0.01, "_shape": (5,)}),
+        # AdEMAMix: full-size param (n=4096) so the dev17 native reference runs its AVX2
+        # 2-state kernel.  Requires the CPU fix 1543bb75 (AVX2 path used to ignore alpha/s3).
+        ("AdEMAMix", {"lr": 1e-3, "weight_decay": 0.01}),
     ]
     for cls, kw in unified:
         kw = dict(kw)
@@ -106,10 +105,9 @@ def build_cases():
         "kind": "unified", "cls": "AdamW", "dtype": torch.float32, "shape": (2000,),
         "steps": 3, "seed": 381, "kwargs": {"lr": 1e-2, "optim_bits": 4},
     }
-    # AdEMAMix with the alpha / beta3 schedules (t_alpha, t_beta3); small n -> scalar tail
-    # path in the dev17 native reference (see the note above).
+    # AdEMAMix with the alpha / beta3 schedules (t_alpha, t_beta3), AVX2 path in the reference.
     cases["unified_AdEMAMix_schedule"] = {
-        "kind": "unified", "cls": "AdEMAMix", "dtype": torch.float32, "shape": (6,),
+        "kind": "unified", "cls": "AdEMAMix", "dtype": torch.float32, "shape": (32, 128),
         "steps": 6, "seed": 390,
         "kwargs": {"lr": 1e-3, "weight_decay": 0.01, "optim_bits": 4, "min_8bit_size": 0,
                    "t_alpha": 10, "t_beta3": 10},

@@ -24,7 +24,7 @@
   AdamW4bit n=1,048,576 步耗时 **native 0.459 ms vs torch 2.207 ms（4.81×）**
 - **CPU 对拍**：与 bnb-cpu dev17 原生内核 42/42 用例通过（状态码一致，2 处单 nibble ±1 tie-flip；absmax/参数 1-ulp 容差内）
 - 产物：`tests/test_v040_musa.py`、`tests/cpu_parity_v040.py`、`tests/cpu_selftest_v040.py`；原始输出在 `results/bnb_musa_v040_*`
-- **顺带发现 bnb-cpu dev17 的一个原生 AVX2 bug**：`optimizer_4bit_blockwise_avx2` 的 2-state 向量路径对 AdEMAMix 用了 Adam 更新式，忽略 `alpha`/慢 EMA `s3`（`alpha=5` 与 `alpha=0` 结果逐位相同）。bnb_musa 的 pure-torch 与原生 MUSA 内核都实现**正确的** AdEMAMix 公式（与 dev17 标量内核一致）。详见 v0.4.0 文档
+- **顺带修复了 bnb-cpu dev17 的原生 AVX2 AdEMAMix bug**（CPU 端 commit `1543bb75`）：`optimizer_4bit_blockwise_avx2` 的 2-state 向量路径之前对 AdEMAMix 用了 Adam 更新式、忽略 `alpha`/慢 EMA `s3`（`alpha=5` 与 `alpha=0` 结果逐位相同）；现已改用标量公式并加回归测试。bnb_musa 的 pure-torch 与原生 MUSA 内核本来就实现**正确的** AdEMAMix 公式（与 dev17 标量内核一致）。详见 v0.4.0 文档
 
 ## v0.3.0 新增：原生 MUSA 内核（csrc_musa → libbitsandbytes_musa.so）
 
