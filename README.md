@@ -68,7 +68,8 @@ q3bit rel ~1e-7；4bit 优化器 rel_diff 与纯 torch 路径相同（AdamW4bit 
 ## 安装
 
 ```bash
-pip install dist/bnb_musa-0.4.0-py3-none-any.whl     # 或从 GitHub Release v0.4.0 下载
+pip install bnb-musa==0.4.0                          # PyPI: https://pypi.org/project/bnb-musa/ （import 仍是 bnb_musa）
+# 或本地 wheel：pip install dist/bnb_musa-0.4.0-py3-none-any.whl
 # 依赖：bitsandbytes==0.50.2、torchada>=0.1.122（pip 自动装）；torch_musa/torch 需预装自摩尔线程官方源
 ```
 
