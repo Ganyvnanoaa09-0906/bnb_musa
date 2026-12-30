@@ -97,6 +97,19 @@ q3bit LoRA 用法不变（`bnb_musa.q3bit.QuantLinear3bit` / `convert_linears_3b
 - `tests/test_q3bit_musa.py`：全通过（含 LoRA 5 步 loss 下降、bf16 grad path/backward）
 - `tests/test_v040_musa.py`：**MUSA v0.4.0 TESTS PASSED**（AdamW4bit n=1M native 0.457 ms vs torch 1.591 ms，3.48×）
 
+## CPU 回归复测（2026-12-30 晚，发布后；库代码无需改动）
+
+- bnb-cpu dev17 在重建的 MSVC `/fp:fast` DLL 上重跑：全部单元测试通过（q3 LSQ/quant_base/q3bit/LoRA/4-bit 优化器家族）。
+  其中 `test_optimizer_4bit_ademamix_avx2.py` 的 `ademamix_alpha5_bf16` 暴露 bf16 1-ulp 舍入边界翻转
+  （4 步时 53 nibble 差、absmax1 最大相对差 2.62%、p 最大差 0.0156 = 1 bf16 ulp；fp32 全过）。
+  500 步同 seed 复测：rel_rms 稳定在 3.63e-3、最终 state 码翻转 0、absmax1 一致、无 NaN —— 是 MSVC /fp:fast
+  下 FMA 收缩导致的 bf16 舍入差，不是逻辑 bug。已放宽 bnb-cpu 测试的 bf16 容差（dev17 commit 183b605f），fp32 保持严格。
+- bnb_musa 本地 CPU：`cpu_selftest_q3lsq.py` 12/12 PASS；`cpu_selftest_v040.py` PASSED；`cpu_parity_v040.py`
+  新增 `unified_AdEMAMix_bf16` 用例（并采用与 dev17 相同的 bf16 宽容差）后 **43/43 PASS**（fp32/fp16 判据不变）。
+- 长跑：4-bit AdEMAMix bf16 500 步无 NaN/无漂移；q3 LSQ MLP 300 步 loss 19.42→4.26；NF4 8B decode 80 token
+  3.29 tok/s、RSS 稳定；q3 8B 全参 4 步 45.8/43.5/45.8/46.4 s、eval 13.12（NaN 0）。
+- 0.5.0 的库代码未再改动，wheel/PyPI 0.5.0 保持有效；本次仅更新仓库测试与文档。
+
 ## 限制 / 备注
 
 - MUSA 上 `_Q3TrainLinearFn` 前向在 `in_f <= BNB_Q3_GEMM_MAX_K`（默认 4096）时走 v0.3.0 原生
