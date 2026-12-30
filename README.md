@@ -1,6 +1,6 @@
 ﻿# bnb_musa — bitsandbytes + quantization & 4-bit optimizers on Moore Threads MUSA
 
-> 状态：**v0.5.0（MUSA dev2，仓库内，未上 PyPI）**（2026-12-30，**MTT S4000 实测通过** 7/7 + q3bit/v0.4 回归通过；CPU 纯 torch 对拍 12/12）— 从 bnb-cpu dev17 下放 q3 全参 LSQ 训练（`bnb_musa.q3_train.QuantLinearTrainable` + `replace_linears_q3_lsq`）与 q3bit LoRA 省内存 autograd（`_Q3BaseLinearFn`）。详见 [docs/musa_dev2_bnb_musa_v0.5.0.md](docs/musa_dev2_bnb_musa_v0.5.0.md) — 最近一次 MTT S4000 实测的 4-bit 优化器升级版本为 v0.4.0（[docs/musa_dev1_bnb_musa_v0.4.0.md](docs/musa_dev1_bnb_musa_v0.4.0.md)）。
+> 状态：**v0.5.0 可用（MUSA dev2，PyPI: bnb-musa==0.5.0）**（2026-12-30，**MTT S4000 实测通过** 7/7 + q3bit/v0.4 回归通过；CPU 纯 torch 对拍 12/12）— 从 bnb-cpu dev17 下放 q3 全参 LSQ 训练（`bnb_musa.q3_train.QuantLinearTrainable` + `replace_linears_q3_lsq`）与 q3bit LoRA 省内存 autograd（`_Q3BaseLinearFn`）。详见 [docs/musa_dev2_bnb_musa_v0.5.0.md](docs/musa_dev2_bnb_musa_v0.5.0.md) — 最近一次 MTT S4000 实测的 4-bit 优化器升级版本为 v0.4.0（[docs/musa_dev1_bnb_musa_v0.4.0.md](docs/musa_dev1_bnb_musa_v0.4.0.md)）。
 > 前情：v0.1（4bit/8bit/QLoRA）→ v0.2（q3bit + 4bit 优化器家族）→ v0.3（原生 MUSA 内核 csrc_musa → libbitsandbytes_musa.so，mcc 编译）
 > 环境：torch 2.11.0.post1 + torch_musa 2.11.0.post1（MUSA 5.2.0）+ torchada 0.1.122 + bitsandbytes 0.50.2 + Python 3.10
 
@@ -74,8 +74,8 @@ q3bit rel ~1e-7；4bit 优化器 rel_diff 与纯 torch 路径相同（AdamW4bit 
 ## 安装
 
 ```bash
-pip install bnb-musa==0.4.0                          # PyPI: https://pypi.org/project/bnb-musa/ （import 仍是 bnb_musa）
-# 或本地 wheel：pip install dist/bnb_musa-0.4.0-py3-none-any.whl
+pip install bnb-musa==0.5.0                          # PyPI: https://pypi.org/project/bnb-musa/ （import 仍是 bnb_musa；旧版 0.4.0 也可装）
+# 或本地 wheel：pip install dist/bnb_musa-0.5.0-py3-none-any.whl
 # 依赖：bitsandbytes==0.50.2、torchada>=0.1.122（pip 自动装）；torch_musa/torch 需预装自摩尔线程官方源
 ```
 
@@ -217,11 +217,12 @@ csrc_musa/
   bnb_musa_kernels.mu    v0.4.0 原生 MUSA 内核源码（7 个 C ABI 导出；ABI bnb_musa-native-0.4.0，二阶矩无符号码表）
   build.sh               mcc 构建脚本
 bnb_musa/
-  __init__.py            import 时 apply()（含 unified optim_bits=4 补丁）；挂 q3bit / optim4bit / native；__version__="0.4.0"
+  __init__.py            import 时 apply()（含 unified optim_bits=4 补丁）；挂 q3bit / q3_train / optim4bit / native；__version__="0.5.0"
   kernels.py             v0.1.0 musa 核注册（19 个）；v0.3.0 调 native.wrap_captured()
   native.py              v0.4.0 ctypes 桥 + 原生优先 wrapper；optimizer_available()（ABI 0.4.0 门控）、set_enabled()
   libbitsandbytes_musa.so  v0.4.0 预编译原生库（mcc 5.2.0，ABI bnb_musa-native-0.4.0）
-  q3bit.py               v0.2.0 2/3-bit 量化 + GEMM + QuantLinear3bit/LoRA（v0.3 原生分派）
+  q3bit.py               v0.2.0 2/3-bit 量化 + GEMM + QuantLinear3bit/LoRA（v0.3 原生分派；v0.5.0 _Q3BaseLinearFn 省内存 autograd）
+  q3_train.py            v0.5.0 q3 全参 LSQ 训练（QuantLinearTrainable / _Q3TrainLinearFn / replace_linears_q3_lsq）
   optim4bit/
     __init__.py          导出 AdamW4bit, Lion4bit, SGD4bit, RMSprop4bit, Adagrad4bit, AdEMAMix4bit, Muon4bit,
                          optimizer_update_4bit_blockwise_torch, make_qmap_{signed,unsigned}, unified
