@@ -1,6 +1,6 @@
 # bnb_musa v0.5.0（MUSA dev2）— 从 bnb-cpu dev17 下放的 q3 训练升级
 
-> 2026-12-30 ｜ CPU 纯 torch 对拍通过（MTT S4000 当前关机，未在 MUSA 设备上复测）
+> 2026-12-30 ｜ **MTT S4000 实测通过**（新测试 7/7 PASS + q3bit / v0.4 回归通过）+ CPU 纯 torch 对拍 12/12 PASS
 
 ## TL;DR
 
@@ -69,11 +69,39 @@ q3bit LoRA 用法不变（`bnb_musa.q3bit.QuantLinear3bit` / `convert_linears_3b
 
 运行：`py -3.11 tests/cpu_selftest_q3lsq.py`（CPU，无需 torchada/MUSA；synthetic package 加载方式同 `cpu_selftest_v040.py`）。
 
+## MTT S4000 实测（2026-12-30）
+
+环境：torch 2.11.0.post1 + torch_musa 2.11.0.post1（MUSA 5.2.0）+ torchada 0.1.122 + bitsandbytes 0.50.2 + Python 3.10.12；`mthreads-gmi` 显示 1 × MTT S4000 48 GB；`q3bit.native_available() == True`。
+
+运行 `tests/test_q3lsq_musa.py`：**7/7 PASS**
+
+| 用例 | 结果 |
+|---|---|
+| q3 LSQ `QuantLinearTrainable` 在 musa 上 vs CPU 参考（负/零 scale） | y maxΔ **5.36e-07**、∂x 1.86e-09、∂scale rel **2.05e-07**、∂bias 4.66e-09 |
+| musa autograd 保存的张量 | 只有 `(4,128) (96,48) (96,2)`（x/wq/scale），无 fp32 权重 |
+| `QuantLinear3bit` LoRA 在 musa 上前向/反向 vs CPU | y 4.77e-07、∂x 1.86e-09、∂A 1.16e-08、∂B 5.59e-09 |
+| no_grad 走原生融合 `gemm_3bit` | PASS |
+| `replace_linears_q3_lsq` 后前向/反向 | PASS |
+| `ste_mode="latent"` 在 musa 上梯度有限 | PASS |
+
+单层 q3 LSQ fwd+bwd 实测（`QuantLinearTrainable`，MUSA，3 次中位）：
+
+| 层形状 | M=1 | M=32 |
+|---|---|---|
+| q/o 4096×4096 | 2.511 ms | 3.205 ms |
+| gate/up 12288×4096 | 5.372 ms | 7.314 ms |
+| down 4096×12288 | 5.013 ms | 7.677 ms |
+
+回归测试（同一台 MTT S4000，PYTHONPATH 指向 v0.5.0 源码）：
+
+- `tests/test_q3bit_musa.py`：全通过（含 LoRA 5 步 loss 下降、bf16 grad path/backward）
+- `tests/test_v040_musa.py`：**MUSA v0.4.0 TESTS PASSED**（AdamW4bit n=1M native 0.457 ms vs torch 1.591 ms，3.48×）
+
 ## 限制 / 备注
 
-- MUSA 设备上的数值/速度本次**未复测**（MTT S4000 关机）：`_Q3TrainLinearFn` 在 MUSA 上会优先走
-  v0.3.0 的原生 `gemm_3bit`（前向）与 `dequantize_3bit`（反向）；`gemm_3bit` 的 MUSA 原生路径只接受
-  2D x、uint8 packed、fp32 absmax（不满足时自动回退纯 torch）。开机后可按 dev17 的
-  `scripts/test/test_quant_base_q3_ste_unit.py` 思路在 `musa` 张量上补一轮对拍。
+- MUSA 上 `_Q3TrainLinearFn` 前向在 `in_f <= BNB_Q3_GEMM_MAX_K`（默认 4096）时走 v0.3.0 原生
+  `gemm_3bit`，反向走原生 `dequantize_3bit`；K=12288（down_proj）按设计走 dequant+matmul，
+  需要时可设 `BNB_Q3_GEMM_MAX_K` 改变阈值。`gemm_3bit` 的 MUSA 原生路径只接受 2D x、uint8 packed、
+  fp32 absmax（不满足时自动回退纯 torch）。
 - dev17 的 8B 实测（Qwen3-8B q3 全参 LSQ，流式）：seq 32、4 步 46–48 s/步、峰值 9.41 GB、eval 12.84
   —— 是 CPU 数字，MUSA 上需另测。
