@@ -1,4 +1,4 @@
-"""3-bit (and experimental 2-bit) blockwise quantisation for Moore Threads MUSA.
+﻿"""3-bit (and experimental 2-bit) blockwise quantisation for Moore Threads MUSA.
 
 Ported from the bitsandbytes-CPU fork's ``bitsandbytes/q3bit.py`` (dev15).  On MUSA there
 is no CPU native library, so this port always takes the pure-torch path
@@ -280,7 +280,7 @@ def dequantize_3bit(packed: torch.Tensor, absmax: torch.Tensor, shape,
     absmax = absmax.contiguous()
     nblocks = int(absmax.numel())
     # v0.3.0: native MUSA kernel (pure-torch fallback below)
-    if packed.is_musa and packed.dtype == torch.uint8 and absmax.dtype == torch.float32:
+    if getattr(packed, "is_musa", False) and packed.dtype == torch.uint8 and absmax.dtype == torch.float32:
         try:
             from . import native as _musa_native
 
@@ -364,7 +364,7 @@ def gemm_3bit(x: torch.Tensor, packed: torch.Tensor, absmax: torch.Tensor,
     """
     N, K, packed = _check_gemm_args(x, packed, absmax, block)
     # v0.3.0: native MUSA fused GEMM (never materialises the fp32 weight)
-    if x.is_musa and x.dim() == 2:
+    if getattr(x, "is_musa", False) and x.dim() == 2:
         try:
             from . import native as _musa_native
 
@@ -414,7 +414,7 @@ def gemm_3bit_transposed(dy: torch.Tensor, packed: torch.Tensor, absmax: torch.T
     """``dy @ dequant(packed)`` (i.e. the transposed GEMM used by the backward pass)."""
     M, N, K, packed = _check_gemm_t_args(dy, packed, absmax, block)
     # v0.3.0: native MUSA fused transposed GEMM
-    if dy.is_musa:
+    if getattr(dy, "is_musa", False):
         try:
             from . import native as _musa_native
 
@@ -442,6 +442,31 @@ def gemm_3bit_transposed(dy: torch.Tensor, packed: torch.Tensor, absmax: torch.T
 # ---------------------------------------------------------------------------
 # module: frozen 3-bit base + trainable LoRA
 # ---------------------------------------------------------------------------
+class _Q3BaseLinearFn(torch.autograd.Function):
+    """Base (frozen) q3 linear for LoRA training without retaining the dequantised
+    fp32 weight for backward: only packed/absmax are saved and the weight is rebuilt
+    in backward (ported from bnb-cpu dev17).  Keeping ``w`` saved (what
+    F.linear(x, w, bias) does) costs 4 B/param per layer -- fatal for multi-B models."""
+
+    @staticmethod
+    def forward(ctx, x2, packed, absmax, bias, out_f, in_f, block):
+        w = dequantize_3bit(packed, absmax, (out_f, in_f), block=block).to(x2.dtype)
+        b = bias.to(x2.dtype) if bias is not None else None
+        y = F.linear(x2, w, b)
+        ctx.save_for_backward(packed, absmax)
+        ctx.out_f = out_f
+        ctx.in_f = in_f
+        ctx.block = block
+        return y
+
+    @staticmethod
+    def backward(ctx, dy):
+        packed, absmax = ctx.saved_tensors
+        w = dequantize_3bit(packed, absmax, (ctx.out_f, ctx.in_f),
+                            block=ctx.block).to(dy.dtype)
+        return (dy @ w), None, None, None, None, None, None
+
+
 class QuantLinear3bit(nn.Module):
     """A frozen 3-bit ``nn.Linear`` replacement with trainable LoRA adapters.
 
@@ -510,10 +535,10 @@ class QuantLinear3bit(nn.Module):
         bias = self.bias.to(x.dtype) if self.bias is not None else None
         base: torch.Tensor
         if torch.is_grad_enabled():
-            # dequantise once (native kernel when available) then let autograd compute
-            # the input gradient through the frozen weight.
-            w = self.weight().to(x.dtype)
-            base = F.linear(x2, w, bias)
+            # dequantise in forward and again in backward; saving the fp32 weight for
+            # backward would cost 4 B/param per layer (OOM for multi-B models).
+            base = _Q3BaseLinearFn.apply(x2, self.packed, self.absmax, self.bias,
+                                         self.out_features, self.in_features, self.block)
         elif self.in_features % self.block == 0:
             base = gemm_3bit(x2, self.packed, self.absmax, block=self.block)
             if bias is not None:

@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """bnb_musa — bitsandbytes 0.50.2 + 2/3-bit quant + 4-bit optimizers on Moore Threads MUSA.
 
 用法：
@@ -27,7 +27,7 @@
 """
 from __future__ import annotations
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 _APPLIED = False
 _INFO = {}

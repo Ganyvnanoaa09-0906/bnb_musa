@@ -1,6 +1,6 @@
-# bnb_musa — bitsandbytes + quantization & 4-bit optimizers on Moore Threads MUSA
+﻿# bnb_musa — bitsandbytes + quantization & 4-bit optimizers on Moore Threads MUSA
 
-> 状态：**v0.4.0 可用（MUSA dev1）**（2026-12-27，MTT S4000 实测通过）— 从 bnb-cpu dev17（CPU 端编号）迁来 4-bit 优化器升级：AdamW4bit 的 blocksize/dtype/无符号二阶矩码表、`optim_bits=4` 统一 `bnb.optim.*` 全家族、原生 MUSA 内核同步到 ABI `bnb_musa-native-0.4.0`（详见 [docs/musa_dev1_bnb_musa_v0.4.0.md](docs/musa_dev1_bnb_musa_v0.4.0.md)）
+> 状态：**v0.5.0（MUSA dev2，仓库内，未上 PyPI）**（2026-12-30，CPU 纯 torch 对拍通过；MTT 关机未复测）— 从 bnb-cpu dev17 下放 q3 全参 LSQ 训练（`bnb_musa.q3_train.QuantLinearTrainable` + `replace_linears_q3_lsq`）与 q3bit LoRA 省内存 autograd（`_Q3BaseLinearFn`）。v0.4.0 仍为最近一次 MTT S4000 实测版本，详见 [docs/musa_dev2_bnb_musa_v0.5.0.md](docs/musa_dev2_bnb_musa_v0.5.0.md)。（2026-12-27，MTT S4000 实测通过）— 从 bnb-cpu dev17（CPU 端编号）迁来 4-bit 优化器升级：AdamW4bit 的 blocksize/dtype/无符号二阶矩码表、`optim_bits=4` 统一 `bnb.optim.*` 全家族、原生 MUSA 内核同步到 ABI `bnb_musa-native-0.4.0`（详见 [docs/musa_dev1_bnb_musa_v0.4.0.md](docs/musa_dev1_bnb_musa_v0.4.0.md)）
 > 前情：v0.1（4bit/8bit/QLoRA）→ v0.2（q3bit + 4bit 优化器家族）→ v0.3（原生 MUSA 内核 csrc_musa → libbitsandbytes_musa.so，mcc 编译）
 > 环境：torch 2.11.0.post1 + torch_musa 2.11.0.post1（MUSA 5.2.0）+ torchada 0.1.122 + bitsandbytes 0.50.2 + Python 3.10
 
@@ -12,6 +12,12 @@
 和 **4-bit blockwise 优化器家族（`optim4bit`：AdamW4bit / Lion4bit / SGD4bit / RMSprop4bit / Adagrad4bit / AdEMAMix4bit / Muon4bit）**。
 从 v0.4.0 起再加 **4-bit 状态的统一优化器入口**：`bnb.optim.AdamW(..., optim_bits=4)` / `Adam` / `LAMB` / `SGD` / `LARS` / `Lion` / `RMSprop` / `Adagrad` / `AdEMAMix`（含调度），以及 AdamW4bit 的可配置 blocksize（64..1024）与 fp32/bf16/fp16/fp64 参数支持。
 
+## v0.5.0 新增（MUSA dev2）：从 bnb-cpu dev17 下放的 q3 训练升级
+
+- **q3 全参 LSQ 训练**（`bnb_musa/q3_train.py`）：`QuantLinearTrainable`（3-bit 码字 + 可学习 per-block scale，只保存 x/wq/scale 的融合 autograd + 解析 scale 梯度；MUSA 原生 `gemm_3bit`/`dequantize_3bit` 可用时自动走原生）与 `replace_linears_q3_lsq(model)`；支持 dev17 的实验 ste_mode（latent/latent_fp16/codes/codes_ef）。
+- **q3bit LoRA 省内存 autograd**（`bnb_musa/q3bit.py`）：`QuantLinear3bit` 的反向不再保留反量化 fp32 base 权重（`_Q3BaseLinearFn`，只存 packed/absmax）。
+- **验证**：`tests/cpu_selftest_q3lsq.py` 12/12 PASS（CPU 纯 torch；对拍 y/∂x/∂scale/∂bias、负/零 scale、无 fp32 权重 saved、LoRA 省内存、ste 模式冒烟、替换器）。**MUSA 设备未复测**（MTT S4000 关机）。详见 [docs/musa_dev2_bnb_musa_v0.5.0.md](docs/musa_dev2_bnb_musa_v0.5.0.md)
+- 未下放：CPU AVX2 的 NF4 M=1 v4/v5 内核、iGPU OpenCL 推理、q3 以外的 quant_base 分支（8bit/nf4/fp4/q2）。
 ## v0.4.0 新增（MUSA dev1）：从 bnb-cpu dev17 迁来的 4-bit 优化器升级
 
 - **AdamW4bit**：`blocksize` ∈ {64,128,256,512,1024}；参数 dtype fp32/bf16/fp16/fp64；二阶矩 v 用 16 级**无符号**码表 `code→code/15`（原来只有 8 个正级）
